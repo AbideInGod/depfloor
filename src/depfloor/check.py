@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Protocol
 
 from packaging.utils import canonicalize_name
 from packaging.version import Version
@@ -15,6 +17,8 @@ from .index import Archive, Index, PackageIndexError, TooLargeError
 from .project import Dependency, Project
 from .usage import Usage, find_flags, find_usages
 
+MAX_LOCATE = 40  # releases to look at for one finding
+MAX_UNCLEAR = 10  # releases between the last without and the first with a symbol
 UNPARSABLE = (OSError, SyntaxError, ValueError, RecursionError, MemoryError)
 
 
@@ -24,29 +28,64 @@ class Finding:
 
     package: str
     declared: str
-    symbol: Symbol
+    symbol: Any
     kind: str  # "too-new": missing at the floor. "removed": missing at the newest.
-    broken: Version
-    works: Version
-    boundary: Version | None  # first version with (or, if removed, without) the symbol
+    broken: Any  # versions, as the language defines them
+    works: Any
+    boundary: Any | None  # first version with (or, if removed, without) the symbol
     usages: list[Usage]
+    floor: Any | None = None  # if too new: the first version that surely has the symbol
 
 
 @dataclass
 class Result:
     findings: list[Finding] = field(default_factory=list)
-    checked: list[tuple[str, Version, Version]] = field(default_factory=list)
+    checked: list[tuple[str, Any, Any]] = field(default_factory=list)
     unused: list[str] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
     unparsed: list[tuple[Path, str]] = field(default_factory=list)
+    versions: dict[str, list[Any]] = field(default_factory=dict)  # allowed, sorted
+
+    def sort(
+        self, loaded: Iterable[tuple[str, Releases | Exception | str | None]]
+    ) -> list[Releases]:
+        """Record why dependencies cannot be compared, and return those that can."""
+        ready = []
+        for name, outcome in loaded:
+            if outcome is None:
+                self.unused.append(name)
+            elif isinstance(outcome, Exception):
+                self.failed.append((name, str(outcome)))
+            elif isinstance(outcome, str):
+                self.skipped.append((name, outcome))
+            else:
+                ready.append(outcome)
+                self.checked.append((name, outcome.versions[0], outcome.versions[-1]))
+                self.versions[name] = outcome.versions
+        return ready
 
 
-class Releases:
+class Answers(Protocol):
+    def state(self, symbol: Any, /) -> State: ...
+
+
+class Releases(Protocol):
+    """The sorted versions of one dependency that its declared range allows."""
+
+    name: str
+    declared: str
+    versions: list[Any]
+
+    def package(self, version: Any, /) -> Answers: ...
+
+
+class PythonReleases:
     """The versions of one dependency that its declared range allows."""
 
     def __init__(self, dependency: Dependency, index: Index) -> None:
-        self.dependency = dependency
+        self.name = dependency.name
+        self.declared = dependency.declared
         self.index = index
         available = index.releases(dependency.name, dependency.pythons)
         self.archives: dict[Version, Archive] = {
@@ -55,14 +94,19 @@ class Releases:
         self.versions = list(self.archives)
         self._packages: dict[Version, Package] = {}
 
-    def top_level(self) -> set[str]:
-        """Importable names at both ends, with as little downloading as possible."""
+    def top_level(self) -> tuple[set[str], set[str]]:
+        """Importable names at both ends, with as little downloading as possible.
+
+        Also returns those that are regular packages at both ends.
+        """
         found: set[str] = set()
+        regular: set[str] | None = None
         for version in {self.versions[0], self.versions[-1]}:
             names = self.index.listing(self.archives[version])
             package = wheel_package(dict.fromkeys(names)) if names else self.package(version)
             found |= package.top_level
-        return found
+            regular = package.regular if regular is None else regular & package.regular
+        return found, regular or set()
 
     def package(self, version: Version) -> Package:
         if version not in self._packages:
@@ -97,18 +141,42 @@ def check(project: Project, index: Index, locate: bool = True) -> Result:
 
     ignored = {canonicalize_name(entry) for entry in project.ignore}
     dependencies = [d for d in project.dependencies if d.name not in ignored]
-    imported = {symbol.module[0] for symbol in by_symbol}
+    # What is guarded everywhere cannot lead to a finding, so do not download it.
+    imported = {s.module[0] for s, uses in by_symbol.items() if not all(u.guarded for u in uses)}
+    providers: dict[str, list[str]] = defaultdict(list)
+    used: dict[str, set[str]] = {}
 
-    def load(dependency: Dependency) -> Releases | Exception | str | None:
-        """The releases, why there are none, or None if they are not imported."""
+    def find(dependency: Dependency) -> PythonReleases | Exception | str | None:
+        """The releases, why there are none, or None if they are not needed."""
         try:
-            releases = Releases(dependency, index)
+            releases = PythonReleases(dependency, index)
             if not releases.versions:
                 return "no matching release on the index"
-            if imported.isdisjoint(releases.top_level()):
+            top_level, regular = releases.top_level()
+            if imported.isdisjoint(top_level):
                 return None
             if not dependency.has_floor:
                 return "no lower bound declared"
+            used[dependency.name] = imported & top_level
+            for name in regular:
+                providers[name].append(dependency.name)
+            return releases
+        except TooLargeError as exc:
+            return str(exc)
+        except (PackageIndexError, ArchiveError) as exc:
+            return exc
+
+    def load(
+        releases: PythonReleases | Exception | str | None,
+    ) -> PythonReleases | Exception | str | None:
+        """Download both ends."""
+        if not isinstance(releases, PythonReleases):
+            return releases
+        name = releases.name
+        others = {o for module in used[name] for o in providers[module]} - {name}
+        if others and all(len(providers[module]) > 1 for module in used[name]):
+            return f"cannot be told apart from {', '.join(sorted(others))}"
+        try:
             releases.package(releases.versions[0])
             releases.package(releases.versions[-1])
             return releases
@@ -118,39 +186,39 @@ def check(project: Project, index: Index, locate: bool = True) -> Result:
             return exc
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        loaded = list(pool.map(load, dependencies))
+        loaded = list(pool.map(load, list(pool.map(find, dependencies))))
 
-    ready: list[Releases] = []
-    for dependency, outcome in zip(dependencies, loaded, strict=True):
-        if outcome is None:
-            result.unused.append(dependency.name)
-        elif isinstance(outcome, Exception):
-            result.failed.append((dependency.name, str(outcome)))
-        elif isinstance(outcome, str):
-            result.skipped.append((dependency.name, outcome))
-        else:
-            ready.append(outcome)
-            result.checked.append((dependency.name, outcome.versions[0], outcome.versions[-1]))
+    ready = result.sort(zip((d.name for d in dependencies), loaded, strict=True))
+    compare(by_symbol, ready, result, project.ignore, locate)
+    return result
 
+
+def compare(
+    by_symbol: Mapping[Any, list[Usage]],
+    ready: list[Releases],
+    result: Result,
+    ignore: set[str],
+    locate: bool,
+) -> None:
+    """Add a finding for each symbol that only one end of a range has."""
     for symbol, usages in by_symbol.items():
         hits = [f for r in ready if (f := _compare(r, symbol, usages))]
-        providers = sum(
+        sources = sum(
             State.EXISTS in (r.package(v).state(symbol) for v in (r.versions[0], r.versions[-1]))
             for r in ready
         )
         # Two distributions can share a namespace; then we cannot tell who is at fault.
-        if len(hits) == 1 and providers == 1:
+        if len(hits) == 1 and sources == 1:
             result.findings.append(hits[0])
 
-    result.findings = _unhandled(_without_consequences(result.findings), project.ignore)
+    result.findings = _unhandled(_without_consequences(result.findings), ignore)
     if locate:
-        by_name = {r.dependency.name: r for r in ready}
+        by_name = {r.name: r for r in ready}
         for finding in result.findings:
-            finding.boundary = _locate(by_name[finding.package], finding)
+            _locate(by_name[finding.package], finding)
     result.findings.sort(key=lambda f: (f.package, f.kind, str(f.symbol)))
     result.checked.sort()
     result.skipped.sort()
-    return result
 
 
 def _unhandled(findings: list[Finding], ignore: set[str]) -> list[Finding]:
@@ -167,17 +235,16 @@ def _unhandled(findings: list[Finding], ignore: set[str]) -> list[Finding]:
     return kept
 
 
-def _compare(releases: Releases, symbol: Symbol, usages: list[Usage]) -> Finding | None:
+def _compare(releases: Releases, symbol: Any, usages: list[Usage]) -> Finding | None:
     floor, newest = releases.versions[0], releases.versions[-1]
     states = releases.package(floor).state(symbol), releases.package(newest).state(symbol)
-    dependency = releases.dependency
     if states == (State.MISSING, State.EXISTS):
         kind, broken, works = "too-new", floor, newest
     elif states == (State.EXISTS, State.MISSING):
         kind, broken, works = "removed", newest, floor
     else:
         return None
-    return Finding(dependency.name, dependency.declared, symbol, kind, broken, works, None, usages)
+    return Finding(releases.name, releases.declared, symbol, kind, broken, works, None, usages)
 
 
 def _without_consequences(findings: list[Finding]) -> list[Finding]:
@@ -202,40 +269,55 @@ def _position(usage: Usage) -> tuple[Path, int, int, bool]:
     return usage.path, usage.line, usage.column, usage.guarded
 
 
-def _locate(releases: Releases, finding: Finding) -> Version | None:
+def _locate(releases: Releases, finding: Finding) -> None:
     """Bisect for the release that added or removed the symbol."""
     versions = releases.versions
     before = State.MISSING if finding.kind == "too-new" else State.EXISTS
     after = State.EXISTS if finding.kind == "too-new" else State.MISSING
+    states: dict[int, State] = {}
 
     def state(position: int) -> State:
-        try:
-            return releases.package(versions[position]).state(finding.symbol)
-        except (PackageIndexError, ArchiveError):
-            return State.UNKNOWN
+        if position not in states:
+            try:
+                package = releases.package(versions[position])
+                states[position] = package.state(finding.symbol)
+            except (PackageIndexError, ArchiveError):
+                states[position] = State.UNKNOWN
+        return states[position]
 
     low, high = 0, len(versions) - 1
     while high - low > 1:
-        middle = (low + high) // 2
+        # If the release in the middle cannot be read, try those next to it.
+        nearby = sorted(range(low + 1, high), key=lambda i: abs(2 * i - low - high))
+        middle = None
+        for position in nearby:
+            if position not in states and len(states) >= MAX_LOCATE:
+                break
+            if state(position) in (before, after):
+                middle = position
+                break
+        if middle is None:
+            break
         if state(middle) is before:
             low = middle
-        elif state(middle) is after:
-            high = middle
         else:
-            return None
-    return versions[high]
+            high = middle
+    if high - low == 1:
+        finding.boundary = versions[high]
+    if high - low <= MAX_UNCLEAR and finding.kind == "too-new":
+        finding.floor = versions[high]
 
 
-def suggested_floors(result: Result) -> dict[str, Version]:
+def suggested_floors(result: Result) -> dict[str, Any]:
     """The lowest version that satisfies every located ``too-new`` finding."""
-    floors: dict[str, Version] = {}
+    floors: dict[str, Any] = {}
     unknown = set()
     for finding in result.findings:
         if finding.kind != "too-new":
             continue
-        if finding.boundary is None:
+        if finding.floor is None:
             unknown.add(finding.package)
         else:
-            current = floors.get(finding.package, finding.boundary)
-            floors[finding.package] = max(current, finding.boundary)
+            current = floors.get(finding.package, finding.floor)
+            floors[finding.package] = max(current, finding.floor)
     return {name: v for name, v in floors.items() if name not in unknown}

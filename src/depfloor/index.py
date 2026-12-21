@@ -71,7 +71,7 @@ def cache_dir() -> Path:
     return Path(base) / "depfloor"
 
 
-def _check_url(url: str, previous: str | None = None) -> None:
+def check_url(url: str, previous: str | None = None) -> None:
     try:
         scheme = urlsplit(url).scheme
         secure = previous is not None and urlsplit(previous).scheme == "https"
@@ -87,14 +87,14 @@ class _SafeRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(
         self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
     ) -> urllib.request.Request | None:
-        _check_url(newurl, req.full_url)
+        check_url(newurl, req.full_url)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _get(
+def get(
     url: str, limit: int, headers: dict[str, str] | None = None
 ) -> tuple[bytes, HTTPMessage, str]:
-    _check_url(url)
+    check_url(url)
     opener = urllib.request.build_opener(_SafeRedirects)
     agent = {"User-Agent": f"depfloor/{__version__}"}
     request = urllib.request.Request(url, headers=agent | (headers or {}))
@@ -122,6 +122,19 @@ def _get(
     return body, received, final_url
 
 
+def store(path: Path, data: bytes) -> None:
+    temp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            temp = handle.name
+            handle.write(data)
+        os.replace(temp, path)
+    except OSError:  # The cache is only an optimisation.
+        if temp:
+            Path(temp).unlink(missing_ok=True)
+
+
 class _Tail(io.BytesIO):
     """The end of a remote file, addressed with the offsets of the whole file."""
 
@@ -147,7 +160,7 @@ class Index:
 
     def releases(self, name: str, pythons: list[str]) -> dict[Version, Archive]:
         """Every release that is not yanked and can be installed on one of ``pythons``."""
-        body, _, base = _get(f"{self.url}{name}/", MAX_INDEX, INDEX_HEADERS)
+        body, _, base = get(f"{self.url}{name}/", MAX_INDEX, INDEX_HEADERS)
         try:
             files = json.loads(body)["files"]
         except (ValueError, KeyError, TypeError, RecursionError) as exc:
@@ -179,10 +192,10 @@ class Index:
             pass
         if archive.size > MAX_ARCHIVE:
             raise TooLargeError(f"{archive.filename} is larger than {MAX_ARCHIVE // 2**20} MB")
-        data = _get(archive.url, MAX_ARCHIVE)[0]
+        data = get(archive.url, MAX_ARCHIVE)[0]
         if hashlib.sha256(data).hexdigest() != archive.sha256:
             raise PackageIndexError(f"sha256 mismatch for {archive.filename}")
-        self._store(path, data)
+        store(path, data)
         return data
 
     def listing(self, archive: Archive) -> list[str] | None:
@@ -194,7 +207,7 @@ class Index:
         if not archive.is_wheel or archive.size <= TAIL or self._path(archive).exists():
             return None
         try:
-            body, headers, _ = _get(archive.url, TAIL, {"Range": f"bytes=-{TAIL}"})
+            body, headers, _ = get(archive.url, TAIL, {"Range": f"bytes=-{TAIL}"})
             total = int((headers.get("Content-Range") or "").rpartition("/")[2])
             return zipfile.ZipFile(_Tail(body, total)).namelist()
         except (PackageIndexError, ValueError, OSError, zipfile.BadZipFile):
@@ -203,19 +216,6 @@ class Index:
     def _path(self, archive: Archive) -> Path:
         # The digest is validated as hex, so it is safe to use as a file name.
         return self.cache / "archives" / archive.sha256
-
-    @staticmethod
-    def _store(path: Path, data: bytes) -> None:
-        temp = None
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-                temp = handle.name
-                handle.write(data)
-            os.replace(temp, path)
-        except OSError:  # The cache is only an optimisation.
-            if temp:
-                Path(temp).unlink(missing_ok=True)
 
 
 # Ranks of files of one release; the best one is read.
@@ -272,6 +272,6 @@ def _parse_file(
         return None
     size = int(item.get("size") or 0)
     url = urljoin(base, item["url"])
-    _check_url(url, base)
+    check_url(url, base)
     archive = Archive(filename, url, digest, size, kind != SDIST, pure)
     return version, (kind, not pure, size), archive

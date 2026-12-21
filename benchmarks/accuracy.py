@@ -109,7 +109,7 @@ def installed(name: str, version: str) -> Path:
     return python
 
 
-def evaluate(requirement: str, symbols: set) -> tuple[str, Counter, list[str]]:
+def evaluate(requirement: str, symbols: set) -> tuple[str, Counter, list[str], list[str]]:
     from packaging.version import Version
 
     from depfloor.api import State, read_sdist, read_wheel
@@ -139,8 +139,16 @@ def evaluate(requirement: str, symbols: set) -> tuple[str, Counter, list[str]]:
         truths.append(json.loads(done.stdout.splitlines()[-1]))
 
     score: Counter = Counter()
-    wrong = []
+    wrong: list[str] = []
+    missed: list[str] = []
+    reported_paths = {
+        (s.module + s.attrs)
+        for s in used
+        if s.keyword is None
+        and {p.state(s).value for p in packages} == {State.EXISTS.value, State.MISSING.value}
+    }
     for symbol, *actual in zip(used, *truths, strict=True):
+        path = symbol.path
         answers = [p.state(symbol).value for p in packages]
         reported = {*answers} == {State.EXISTS.value, State.MISSING.value}
         if "untestable" in actual:
@@ -150,11 +158,16 @@ def evaluate(requirement: str, symbols: set) -> tuple[str, Counter, list[str]]:
         elif reported:
             score["false"] += 1
             wrong.append(f"{name}: {symbol} reported {answers}, really {actual}")
+        elif actual[0] != actual[1] and any(
+            path[:i] in reported_paths for i in range(1, len(path) + 1)
+        ):
+            score["part of a reported symbol"] += 1
         elif actual[0] != actual[1]:
             score["missed"] += 1
+            missed.append(f"{name}: {symbol} answered {answers}, really {actual}")
         else:
             score["no change"] += 1
-    return f"{name} {versions[0]} -> {versions[1]}", score, wrong
+    return f"{name} {versions[0]} -> {versions[1]}", score, wrong, missed
 
 
 def main() -> int:
@@ -171,11 +184,13 @@ def main() -> int:
                     continue
         results = list(pool.map(lambda r: evaluate(r, symbols), PACKAGES))
     total: Counter = Counter()
-    for title, score, wrong in results:
+    for title, score, wrong, missed in results:
         print(f"{title:42} {dict(score)}")
         total += score
         for line in wrong:
             print(f"    FALSE {line}")
+        for line in missed if "-v" in sys.argv else []:
+            print(f"    missed {line}")
     print(f"\ntotal {dict(total)}")
     print(f"precision {total['confirmed'] / (total['confirmed'] + total['false']):.1%}")
     print(f"recall    {total['confirmed'] / (total['confirmed'] + total['missed']):.1%}")

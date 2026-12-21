@@ -3,5 +3,6 @@
   description: Check code against the oldest dependency versions it claims to support
   entry: depfloor
   language: python
+  types: [text]
   pass_filenames: false
-  files: '(\.py|pyproject\.toml)$'
+  files: '(\.(py|[cm]?[jt]sx?|lol)|pyproject\.toml|setup\.cfg|package\.json)$'

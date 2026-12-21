@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 import pytest
 from conftest import symbols
 from packaging.version import Version
@@ -292,10 +293,28 @@ def test_boundary_and_suggestion(run):
     assert suggested_floors(result) == {"lib": Version("2.0")}
 
 
-def test_no_suggestion_when_the_boundary_is_uncertain(run):
+def test_an_uncertain_boundary_suggests_the_first_proven_version(run):
     result = run("from lib import g", lib(OLD, NEW, middle="def __getattr__(n): ..."))
     assert result.findings[0].boundary is None
+    assert suggested_floors(result) == {"lib": Version("3.0")}
+
+
+def test_no_suggestion_when_the_boundary_is_very_uncertain(run):
+    packages = lib(OLD, NEW)
+    for minor in range(20):
+        packages["lib"][f"2.{minor}"] = {"lib/__init__.py": "def __getattr__(n): ..."}
+    result = run("from lib import g", packages)
+    assert [str(f.symbol) for f in result.findings] == ["lib.g"]
     assert suggested_floors(result) == {}
+
+
+def test_locating_goes_around_releases_that_cannot_be_read(run):
+    packages = lib(OLD, NEW)
+    unclear = {5, 9, 10, 11}
+    for minor in range(20):
+        code = "def __getattr__(n): ..." if minor in unclear else OLD if minor < 13 else NEW
+        packages["lib"][f"2.{minor}"] = {"lib/__init__.py": code}
+    assert run("from lib import g", packages).findings[0].boundary == Version("2.13")
 
 
 def test_removed_at_the_newest_version(run):
@@ -375,3 +394,159 @@ def test_flags_only_count_where_they_are_visible(tmp_path, compat, use, guarded)
     (tmp_path / "b.py").write_text(f"import lib\n{use}", encoding="utf-8")
     usages = find_usages(tmp_path / "b.py", find_flags(tmp_path / "a.py"))
     assert [u.guarded for u in usages if str(u.symbol) == "lib.g"] == [guarded]
+
+
+DATACLASS = (
+    "from dataclasses import dataclass, field\nfrom typing import ClassVar\n@dataclass\nclass D:\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "expected"),
+    [
+        ("    a: int\n", "    a: int\n    b: int = 1\n", ["lib.D(b=)"]),
+        ("    a: int\n", "    a: int\n    b: int = field(init=False)\n", []),
+        ("    a: int\n", "    a: int\n    b: ClassVar[int] = 1\n", []),
+        (
+            "    a: int\n    def __init__(self, a): ...\n",
+            "    a: int\n    def __init__(self, a, b): ...\n",
+            ["lib.D(b=)"],
+        ),
+        ("    def __init__(self, **k): ...\n", "    b: int = 1\n", []),
+    ],
+)
+def test_dataclasses(run, old, new, expected):
+    result = run("import lib\nlib.D(b=1)", lib(DATACLASS + old, DATACLASS + new))
+    assert symbols(result) == expected
+
+
+def test_inherited_dataclass_fields_are_uncertain(run):
+    old = DATACLASS.replace("class D:", "class D(Base):") + "    a: int\n"
+    result = run("import lib\nlib.D(b=1)", lib(old, DATACLASS + "    b: int\n"))
+    assert symbols(result) == []
+
+
+GETATTR = "OLD = {'x': 1}\ndef __getattr__(name):\n"
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        "    if name == 'x':\n        from os import path\n        return path\n"
+        "    raise AttributeError(name)",
+        "    if name in OLD:\n        return OLD[name]\n    raise AttributeError(name)",
+        "    if name not in OLD:\n        raise AttributeError(name)\n    return load(name)",
+        "    if name == 'x' or name in ('y', 'z'):\n        return load(name)\n"
+        "    else:\n        raise AttributeError(name)",
+    ],
+)
+def test_module_getattr_that_can_be_read(run, old):
+    assert symbols(run("from lib import g", lib(GETATTR + old, NEW))) == ["lib.g"]
+    # The names that it provides do exist.
+    assert symbols(run("from lib import x", lib(GETATTR + old, "x = 1"))) == []
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        "    return load(name)",
+        "    if name == 'x':\n        return 1",
+        "    if name in OLD:\n        return 1\n    return load(name)",
+        "    if name in OLD:\n        return 1\n    value = load(name)\n    raise value",
+        "    if name in OLD:\n        return 1\n    raise AttributeError\nOLD['g'] = 1",
+        "    if name in OLD:\n        return 1\n    raise AttributeError\nOLD.update(more)",
+        "    if name in 'fgh':\n        return 1\n    raise AttributeError",
+        "    if name in OTHER:\n        return 1\n    raise AttributeError",
+        "    if name.startswith('g'):\n        return 1\n    raise AttributeError",
+        "    try:\n        return load(name)\n    except KeyError:\n        raise AttributeError",
+    ],
+)
+def test_module_getattr_that_cannot_be_read(run, old):
+    assert symbols(run("from lib import g", lib(GETATTR + old, NEW))) == []
+
+
+def test_functions_that_only_read_the_namespace(run):
+    reads = "def go(n):\n    print([k for k, v in n.items()])\ngo(locals())"
+    writes = "def go(n):\n    n['g'] = 1\ngo(locals())"
+    assert symbols(run("from lib import g", lib(reads, NEW))) == ["lib.g"]
+    assert symbols(run("from lib import g", lib(writes, NEW))) == []
+
+
+def test_code_for_running_a_file_as_a_script_does_not_count(run):
+    old = "def f(a): ...\nif __name__ == '__main__':\n    from x import f, g"
+    result = run("import lib\nlib.f(b=1)\nlib.g()", lib(old, NEW))
+    assert symbols(result) == ["lib.f(b=)", "lib.g"]
+
+
+@pytest.mark.parametrize(
+    "before", ["class E(Exception):", "from typing import final\n@final\nclass E:"]
+)
+def test_constructors_of_exceptions_and_final_classes(run, before):
+    old = f"{before}\n    def __init__(self, a): ..."
+    new = f"{before}\n    def __init__(self, a, b): ..."
+    assert symbols(run("import lib\nlib.E(b=1)", lib(old, new))) == ["lib.E(b=)"]
+
+
+def test_what_is_only_used_with_a_guard_is_not_downloaded(run):
+    result = run("try:\n    import lib\nexcept ImportError:\n    pass", lib(OLD, NEW))
+    assert (result.unused, result.checked) == (["lib"], [])
+
+
+def test_variants_of_one_package_are_skipped(run):
+    packages = {name: lib(OLD, NEW)["lib"] for name in ("lib-cpu", "lib-gpu")}
+    result = run("import lib\nlib.g()", packages, '"lib-cpu>=1", "lib-gpu>=1"')
+    assert not result.findings
+    assert result.skipped[0] == ("lib-cpu", "cannot be told apart from lib-gpu")
+
+
+FROM_LITERAL = "_L = {'a': 1}\ndef __getattr__(name):\n    if name in _L: return 1\n    raise AttributeError(name)\n"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "import sys\nif sys.version_info >= (3, 8): _L = {'a': 1, 'g': 2}",
+        "def add(d): d['g'] = 1\nadd(_L)",
+        "M = _L\nM['g'] = 1",
+        "for _L in [{'g': 1}]: pass",
+        "_L, x = ['a', 'g'], 1",
+    ],
+)
+def test_getattr_with_names_that_change_is_uncertain(run, extra):
+    assert symbols(run("from lib import g", lib(NEW, FROM_LITERAL))) == ["lib.g"]
+    assert symbols(run("from lib import g", lib(NEW, FROM_LITERAL + extra))) == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "def _i(self, a, b=1): ...\n@dataclass\nclass C:\n    a: int\n    __init__ = _i",
+        "def _i(self, a, b=1): ...\n@dataclass\nclass C:\n    a: int\nsetattr(C, '__init__', _i)",
+        "@dataclass\nclass C:\n    a: int\n    while True:\n        b: int = 1\n        break",
+    ],
+)
+def test_dataclasses_with_a_replaced_init_are_uncertain(run, code):
+    packages = lib(NEW, "from dataclasses import dataclass\n" + code)
+    assert symbols(run("from lib import C\nC(1, b=2)", packages)) == []
+
+
+def test_locating_downloads_only_so_much(monkeypatch):
+    from depfloor.api import State
+    from depfloor.check import MAX_LOCATE, Finding, _locate
+
+    loaded = []
+
+    class Releases:
+        versions = list(range(500))
+
+        def package(self, version):
+            loaded.append(version)
+            return self
+
+        def state(self, symbol):
+            return State.UNKNOWN
+
+    finding = Finding("lib", "", "g", "too-new", 0, 499, None, [])
+    _locate(Releases(), finding)
+    assert len(loaded) <= MAX_LOCATE
+    assert finding.boundary is None and finding.floor is None

@@ -23,26 +23,35 @@ $ uv run ruff check && uv run ruff format && uv run mypy
 | `api.py` | Answers "does this symbol exist in this release?" from the archive |
 | `check.py` | Compares both ends of each range and searches for the boundary |
 | `report.py` | Formats the result |
+| `fix.py` | Raises lower bounds in the files that declare them |
+| `javascript/semver.py` | npm's versions and ranges |
+| `javascript/tokens.py` | Splits JavaScript and TypeScript into tokens |
+| `javascript/usage.py` | Lists what the source imports from packages |
+| `javascript/package.py`, `commonjs.py` | Answer "does this package export this name?" |
+| `javascript/registry.py` | Lists and downloads npm releases |
+| `lolcode.py` | KTHXBYE |
 
 ## The one rule
 
-`Package.state()` may answer `UNKNOWN` whenever it likes, but it must never answer
+`Package.state()` and `JsPackage.state()` may answer `UNKNOWN` whenever it likes, but it must never answer
 `MISSING` for something that exists. If a change makes depfloor find more, run the
 accuracy benchmark, which installs real releases and compares:
 
 ```console
 $ uv run python benchmarks/accuracy.py
+$ uv run python benchmarks/javascript.py
 ```
 
-It must report no false findings.
+No finding may be wrong. Try packages that are not in the lists, too: the rules were
+written while looking at those that are.
 
 ## Good places to start
 
-Each of these is a real gap, listed by the benchmark as `missed`:
+Each of these is a real gap:
 
-- Classes built by `@dataclass` or `attrs`: work out their `__init__` keywords.
-- Modules with a `__getattr__` that only handles deprecated names, such as `pytest`.
-- Keyword arguments of symbols that are re-exported from a submodule of the same name.
+- Classes built by `attrs`: work out their `__init__` keywords.
+- Bundled CommonJS packages, whose exports are often uncertain (`-v` lists them as `missed`).
+- npm workspaces: check all packages at once.
 - Poetry constraints with alternatives (`^1 || ^2`).
 - Methods called on instances (`client = Client(); client.new_method()`).
 

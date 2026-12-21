@@ -1,0 +1,414 @@
+"""Model what an npm package exports by reading its files, never running them.
+
+``MISSING`` is only given if the package is made of ES modules that were read
+completely, or if the name does not occur anywhere in it, not even in a comment.
+"""
+
+from __future__ import annotations
+
+import json
+import posixpath
+import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..api import State
+from .commonjs import read_commonjs
+from .tokens import Tokens, closing, names_in_braces, tokenize
+
+SCRIPTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts")
+TYPES = (".d.ts", ".d.mts", ".d.cts")
+EXTENSIONS = ("", ".js", ".mjs", ".cjs", ".json", ".node")
+MAX_ENTRIES = 50
+# Members of functions, classes, event emitters and streams, which many packages export.
+INHERITED = {
+    "apply", "bind", "call", "toString", "constructor", "hasOwnProperty", "isPrototypeOf",
+    "propertyIsEnumerable", "toLocaleString", "valueOf", "length", "name", "prototype",
+    "arguments", "caller", "on", "once", "off", "emit", "listeners", "rawListeners",
+    "addListener", "removeListener", "removeAllListeners", "prependListener",
+    "prependOnceListener", "eventNames", "listenerCount", "setMaxListeners", "getMaxListeners",
+    "defaultMaxListeners", "EventEmitter", "EventEmitterAsyncResource", "addAbortListener",
+    "captureRejectionSymbol", "captureRejections", "errorMonitor", "getEventListeners",
+    "usingDomains", "init", "pipe", "read", "write", "end", "destroy", "from", "Readable",
+    "super_", "Writable", "Duplex", "Transform", "PassThrough", "Stream",
+}  # fmt: skip
+MAX_FOLLOWED = 5_000
+MAX_FOREIGN = 50
+MAX_DEPTH = 3  # packages that pass on names of other packages
+
+# Ways to pass on everything that another package exports.
+FOREIGN_NAMES = re.compile(
+    rb"""(?: export\s*\*\s*from\s*
+    | (?:__exportStar|__export|__reExport)\([^()]{0,200}require\(\s*
+    | exports\s*=\s*(?:[\w$.]+\(\s*){0,5}require\(\s*
+    | \.\.\.\s*(?:[\w$.]+\(\s*){0,5}require\(\s*
+    )["']([^."'][^"'\n]*)""",
+    re.VERBOSE,
+)
+# Ways to export names that code composes.
+COMPOSED_NAMES = re.compile(
+    rb"""require\(\s*["'][^"'\n]*(?<!package)\.json["'] | exports\[\s*[^"'\]\s]
+    | defineProperty\(\s*(?:module\.)?exports\s*,\s*[A-Za-z_$]
+    | assign\(\s*(?:module\.)?exports\b
+    | exports\s*=\s*new\s+Proxy""",
+    re.VERBOSE,
+)
+# In bundles, "exports" may belong to a module inside.
+BUNDLED = re.compile(rb"__webpack_require__|__commonJS|parcelRequire|_dereq_")
+
+
+@dataclass(frozen=True)
+class JsSymbol:
+    """``name`` imported from the module ``specifier``, or the module itself."""
+
+    specifier: str
+    name: str | None = None
+    of_default: bool = False  # a member of what `import x from "..."` gives
+    keyword: None = None
+
+    @property
+    def path(self) -> tuple[str, ...]:
+        return (self.specifier, self.name) if self.name else (self.specifier,)
+
+    def __str__(self) -> str:
+        return ".".join(self.path)
+
+
+def package_name(specifier: str) -> str:
+    return "/".join(specifier.split("/")[: 2 if specifier.startswith("@") else 1])
+
+
+# Finds the newest release of a package that a range allows, if it can.
+Resolver = Callable[[str, str], "JsPackage | None"]
+
+
+@dataclass
+class _File:
+    names: set[str] = field(default_factory=set)
+    stars: list[str] = field(default_factory=list)
+    foreign: set[str] = field(default_factory=set)  # packages in `stars`
+    complete: bool = True
+    is_module: bool = False
+
+
+class JsPackage:
+    def __init__(
+        self, files: dict[str, bytes | None], resolver: Resolver = lambda name, declared: None
+    ) -> None:
+        """``files`` has the content of scripts and of package.json files."""
+        self.files = files
+        self.resolver = resolver
+        self.manifest = self._manifest("package.json")
+        self._read: dict[str, _File] = {}
+        self._scripts = [d for p, d in files.items() if d is not None and p.endswith(SCRIPTS)]
+        unread = any(
+            d is None and p.endswith((*SCRIPTS, ".node", ".wasm")) for p, d in files.items()
+        )
+        runtime = [
+            d for p, d in files.items() if d and p.endswith(SCRIPTS) and not p.endswith(TYPES)
+        ]
+        self._open = unread or any(COMPOSED_NAMES.search(data) for data in self._scripts)
+        self._foreign = {
+            package_name(m[1].decode("utf-8", "replace"))
+            for data in runtime
+            for m in FOREIGN_NAMES.finditer(data)
+        } - {str(self.manifest.get("name"))}
+        self._foreign_states: dict[tuple[str, str, int], State] = {}
+        self._mentions: dict[tuple[str, int], bool] = {}
+
+    def _manifest(self, path: str) -> dict[str, Any]:
+        try:
+            content = json.loads(self.files.get(path) or b"{}")
+        except (ValueError, RecursionError):
+            return {}
+        return content if isinstance(content, dict) else {}
+
+    # -- questions ---------------------------------------------------------
+
+    def state(self, symbol: JsSymbol) -> State:
+        try:
+            return self._state(symbol)
+        except RecursionError:
+            return State.UNKNOWN
+
+    def _state(self, symbol: JsSymbol, depth: int = 0) -> State:
+        subpath = symbol.specifier[len(package_name(symbol.specifier)) + 1 :]
+        state, entries = self._entries(subpath)
+        if state is not State.EXISTS or symbol.name is None:
+            return state
+        found = [self._exports(entry) for entry in entries]
+        certain = all(file.complete for file in found)
+        if symbol.name == "default":
+            # Everything but an ES module can be imported as a whole.
+            provided = ["default" in file.names or not file.is_module for file in found]
+            if all(provided):
+                return State.EXISTS
+            # If only some files have it, it depends on the environment.
+            return State.UNKNOWN if any(provided) or not certain else State.MISSING
+        if symbol.of_default and any(f.is_module or "default" in f.names for f in found):
+            return State.UNKNOWN  # A member of some other object.
+        if any(symbol.name in file.names for file in found):
+            # Some builds of a package may lack what others have.
+            lacking = (f.complete and not f.foreign and symbol.name not in f.names for f in found)
+            return State.UNKNOWN if any(lacking) else State.EXISTS
+        if symbol.name in INHERITED and any(not f.complete for f in found):
+            return State.UNKNOWN
+        foreign = {f for file in found for f in file.foreign}
+        if len(foreign) > MAX_FOREIGN:
+            return State.UNKNOWN
+        answers = [self._foreign_state(f, symbol.name, depth) for f in sorted(foreign)]
+        if State.EXISTS in answers:
+            return State.EXISTS
+        if certain and all(answer is State.MISSING for answer in answers):
+            return State.MISSING
+        return State.MISSING if self._never_mentions(symbol.name) else State.UNKNOWN
+
+    def _foreign_state(self, specifier: str, name: str, depth: int) -> State:
+        key = specifier, name, depth
+        if key not in self._foreign_states:
+            self._foreign_states[key] = State.UNKNOWN  # In case it leads back here.
+            package = self._dependency(package_name(specifier)) if depth < MAX_DEPTH else None
+            if package:
+                state = package._state(JsSymbol(specifier, name), depth + 1)
+                self._foreign_states[key] = state
+        return self._foreign_states[key]
+
+    def _dependency(self, name: str) -> JsPackage | None:
+        """The release of a package that this one would use when installed today."""
+        for section in ("dependencies", "peerDependencies"):
+            declared = self.manifest.get(section)
+            if isinstance(declared, dict) and isinstance(declared.get(name), str):
+                return self.resolver(name, declared[name])
+        return None
+
+    def _never_mentions(self, name: str, depth: int = 0) -> bool:
+        """Whether no file has the name, and nothing can add names that no file has."""
+        key = name, depth
+        if key not in self._mentions:
+            self._mentions[key] = False
+            self._mentions[key] = self._search(name, depth)
+        return self._mentions[key]
+
+    def _search(self, name: str, depth: int) -> bool:
+        if self._open or depth > MAX_DEPTH or len(self._foreign) > MAX_FOREIGN:
+            return False
+        word = name.encode()
+        pattern = re.compile(rb"(?<![\w$])" + re.escape(word) + rb"(?![\w$])")
+        if any(word in data and pattern.search(data) for data in self._scripts):
+            return False
+        dependencies = (self._dependency(foreign) for foreign in self._foreign)
+        return all(d and d._never_mentions(name, depth + 1) for d in dependencies)
+
+    # -- finding files -----------------------------------------------------
+
+    def _entries(self, subpath: str) -> tuple[State, list[str]]:
+        """The files that an import may load, depending on the environment."""
+        exports = self.manifest.get("exports")
+        if exports is not None:
+            targets = list(_targets(_select(exports, subpath)))[:MAX_ENTRIES]
+            files = [
+                f
+                for t in targets
+                if (f := posixpath.normpath(t)) in self.files and not f.endswith(TYPES)
+            ]
+            if files:
+                # TypeScript is for tools that know this package, such as its own tests.
+                scripts = [f for f in files if not f.endswith((".ts", ".tsx", ".mts", ".cts"))]
+                return State.EXISTS, scripts or files
+            # Older tools ignore "exports" and load the file.
+            certain = not targets and subpath and not self._on_disk(subpath)
+            return (State.MISSING if certain else State.UNKNOWN), []
+        if subpath:
+            single = self._resolve(subpath)
+            if single:
+                return State.EXISTS, [single]
+            return (State.UNKNOWN if self._on_disk(subpath) else State.MISSING), []
+        declared = [self.manifest.get(key) for key in ("main", "module", "browser")]
+        resolved = [self._resolve(d) for d in declared if isinstance(d, str)]
+        files = [file for file in resolved if file]
+        if not files and (index := self._resolve("index")):
+            files = [index]
+        return (State.EXISTS if files else State.UNKNOWN), list(dict.fromkeys(files))
+
+    def _on_disk(self, path: str) -> bool:
+        path = posixpath.normpath(path)
+        return any(f == path or f.startswith((path + ".", path + "/")) for f in self.files)
+
+    def _resolve(self, path: str) -> str | None:
+        path = posixpath.normpath(path)
+        for extension in EXTENSIONS:
+            if path + extension in self.files:
+                return path + extension
+        main = self._manifest(posixpath.join(path, "package.json")).get("main")
+        for index in ([main] if isinstance(main, str) else []) + ["index"]:
+            for extension in EXTENSIONS:
+                file = posixpath.normpath(posixpath.join(path, index)) + extension
+                if file in self.files:
+                    return file
+        return None
+
+    # -- reading exports ---------------------------------------------------
+
+    def _exports(self, entry: str) -> _File:
+        """The names that a file exports, including those of files that it re-exports."""
+        found = _File(is_module=self._file(entry).is_module)
+        pending = [(entry, False)]
+        seen = set()
+        while pending:
+            path, starred = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            if len(seen) > MAX_FOLLOWED:
+                found.complete = False
+                break
+            file = self._file(path)
+            found.names |= file.names - {"default"} if starred else file.names
+            found.complete &= file.complete
+            for star in file.stars:
+                target = None
+                if star.startswith("."):
+                    target = self._resolve(posixpath.join(posixpath.dirname(path), star))
+                if target:
+                    # "module.exports = require()" passes everything on.
+                    pending.append((target, file.is_module))
+                elif star.startswith("."):
+                    found.complete = False
+                else:
+                    found.foreign.add(star)
+        return found
+
+    def _file(self, path: str) -> _File:
+        if path not in self._read:
+            data = self.files.get(path)
+            if data is None or not path.endswith(SCRIPTS):
+                self._read[path] = _File(complete=False)
+            else:
+                self._read[path] = _read_exports(data)
+        return self._read[path]
+
+
+def _select(exports: Any, subpath: str) -> Any:
+    """The part of the "exports" field that is responsible for ``subpath``."""
+    if not isinstance(exports, dict) or not any(str(k).startswith(".") for k in exports):
+        exports = {".": exports}
+    key = f"./{subpath}" if subpath else "."
+    if key in exports and "*" not in key:
+        return exports[key]
+    best: tuple[int, Any] = (-1, None)
+    for pattern, target in exports.items():
+        before, star, after = pattern.partition("*")
+        if not star and pattern.endswith("/"):
+            before, star = pattern, "/"
+        if star and key.startswith(before) and key.endswith(after) and len(before) > best[0]:
+            middle = key[len(before) : len(key) - len(after)]
+            if middle:
+                best = len(before), _fill(target, middle, star == "/")
+    return best[1]
+
+
+def _fill(target: Any, middle: str, folder: bool) -> Any:
+    if isinstance(target, str):
+        return target + middle if folder else target.replace("*", middle)
+    if isinstance(target, list):
+        return [_fill(t, middle, folder) for t in target]
+    if isinstance(target, dict):
+        return {k: _fill(t, middle, folder) for k, t in target.items()}
+    return None
+
+
+def _targets(target: Any) -> Iterator[str]:
+    if isinstance(target, str):
+        yield target
+    elif isinstance(target, list):
+        for item in target:
+            yield from _targets(item)
+    elif isinstance(target, dict):
+        for condition, item in target.items():
+            if not condition.startswith("types"):
+                yield from _targets(item)
+
+
+def _read_exports(data: bytes) -> _File:
+    tokens = tokenize(data.decode("utf-8", "replace"))
+    file = _File()
+    depth = 0
+    for index, token in enumerate(tokens):
+        if token.kind == "sign":
+            if token.text in "([{":
+                depth += 1
+            elif token.text in ")]}":
+                depth -= 1
+        elif depth == 0 and token.kind == "name" and token.text in ("import", "export"):
+            after = tokens[index + 1].text if index + 1 < len(tokens) else ""
+            before = tokens[index - 1].text if index else ""
+            if after not in ("(", ".", ":", "=", ",") and before not in (".", "?."):
+                file.is_module = True
+                if token.text == "export":
+                    _read_export(tokens, index + 1, file)
+    file.complete &= tokens.reliable
+    if not file.is_module:
+        found = read_commonjs(tokens, bool(BUNDLED.search(data)))
+        file.names = found.names
+        file.stars = found.stars
+        file.complete = found.complete
+    return file
+
+
+def _read_export(tokens: Tokens, index: int, file: _File) -> None:
+    def text(offset: int) -> str:
+        return tokens[index + offset].text if index + offset < len(tokens) else ""
+
+    match text(0):
+        case "default":
+            file.names.add("default")
+        case "*" if text(1) == "as":
+            file.names.add(text(2))
+        case "*":
+            source = tokens[index + 2] if text(1) == "from" and index + 2 < len(tokens) else None
+            if source and source.kind == "string":
+                file.stars.append(source.value)
+            else:
+                file.complete = False
+        case "{":
+            file.names.update(name for _, name, _ in names_in_braces(tokens, index))
+        case "function" | "class":
+            file.names.add(text(2) if text(1) == "*" else text(1))
+        case "async":
+            file.names.add(text(3) if text(2) == "*" else text(2))
+        case "const" | "let" | "var":
+            _read_variables(tokens, index + 1, file)
+        # What follows is TypeScript.
+        case "enum" | "namespace":
+            file.names.add(text(1))
+        case "abstract":
+            file.names.add(text(2))
+        case "type" | "interface" | "declare":
+            pass  # Nothing that exists at runtime.
+        case _:
+            file.complete = False
+
+
+def _read_variables(tokens: Tokens, index: int, file: _File) -> None:
+    if index < len(tokens) and tokens[index].kind != "name":
+        file.complete = False  # export const { a, b } = ...
+        return
+    expects_name = True
+    while index < len(tokens):
+        token = tokens[index]
+        if expects_name and token.kind == "name":
+            file.names.add(token.text)
+            expects_name = False
+        elif token.text in ("(", "[", "{"):
+            index = closing(tokens, index)
+        elif token.text == ",":
+            expects_name = True
+        elif token.text == ";":
+            return
+        elif token.kind == "name" and token.text in ("export", "import", "const", "let", "var"):
+            after = tokens[index + 1].text if index + 1 < len(tokens) else ""
+            # But go on after x.const, import("x") and import.meta.
+            if tokens[index - 1].text not in (".", "?.") and after not in ("(", "."):
+                return
+        index += 1

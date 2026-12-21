@@ -7,10 +7,14 @@ import io
 import sys
 from pathlib import Path
 
-from . import __version__, report
-from .check import check
+from . import __version__, lolcode, report
+from .check import Result, check
+from .fix import fix
 from .index import DEFAULT_INDEX, Index
-from .metadata import ProjectError
+from .javascript import check as javascript_check
+from .javascript import project as javascript_project
+from .javascript.registry import DEFAULT_REGISTRY, Registry
+from .metadata import ProjectError, read_pyproject, table
 from .project import load_project
 
 
@@ -23,15 +27,30 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("path", nargs="?", default=".", type=Path, help="project directory")
     parser.add_argument("--format", choices=["text", "json", "github"], default="text")
-    parser.add_argument("--index-url", default=DEFAULT_INDEX, help="simple index with JSON support")
+    parser.add_argument(
+        "--language",
+        choices=["auto", "python", "javascript", "lolcode"],
+        default="auto",
+        help="what to check if the directory has several kinds of projects (default: the first)",
+    )
+    parser.add_argument(
+        "--index-url", help=f"another index or registry (default: {DEFAULT_INDEX} or npm's)"
+    )
     parser.add_argument(
         "--no-locate",
         action="store_true",
         help="do not search for the release that added or removed each symbol (fewer downloads)",
     )
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="raise the lower bounds that are too low, in the files that declare them",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="list everything checked")
     parser.add_argument("--version", action="version", version=f"depfloor {__version__}")
     args = parser.parse_args(argv)
+    if args.fix and args.no_locate:
+        parser.error("--fix needs to know the releases that --no-locate does not search for")
 
     # Never fail to print a file name that the console's encoding lacks.
     for stream in (sys.stdout, sys.stderr):
@@ -48,19 +67,57 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
-def _run(args: argparse.Namespace) -> int:
-    root = args.path.resolve()
+def _language(root: Path) -> str:
+    if root.is_file() and root.suffix in (".lol", ".lols"):
+        return "lolcode"
+    if any((root / name).is_file() for name in ("setup.py", "setup.cfg")):
+        return "python"
+    if (root / "pyproject.toml").is_file():
+        # Without dependencies of its own, it may only configure tools.
+        content = read_pyproject(root)
+        has_project = "project" in content or "poetry" in table(content, "tool")
+        if has_project or not (root / "package.json").is_file():
+            return "python"
+    if (root / "package.json").is_file():
+        return "javascript"
+    return "lolcode" if any(root.glob("*.lol")) else "python"
+
+
+def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
+    locate = not args.no_locate
+    if language == "lolcode":
+        return lolcode.check(root)
+    if language == "javascript":
+        js_project = javascript_project.load_project(root)
+        if not js_project.sources:
+            raise ProjectError('no source files found; set "depfloor": {"source": [...]}')
+        registry = Registry(args.index_url or DEFAULT_REGISTRY)
+        return javascript_check.check(js_project, registry, locate)
     project = load_project(root)
     if not project.sources:
         raise ProjectError("no source files found; set tool.depfloor.source")
+    return check(project, Index(args.index_url or DEFAULT_INDEX), locate)
 
-    result = check(project, Index(args.index_url), locate=not args.no_locate)
+
+def _run(args: argparse.Namespace) -> int:
+    root = args.path.resolve()
+    # A single program can be checked, too; show its path as seen from its directory.
+    base = root.parent if root.is_file() else root
+    language = _language(root) if args.language == "auto" else args.language
+    result = _check(root, language, args)
+    if args.fix and any(f.kind == "too-new" for f in result.findings):
+        changes, left = fix(root, language, result)
+        # Keep the output of the other formats readable for programs.
+        output = sys.stdout if args.format == "text" else sys.stderr
+        print(report.fixed(changes, left, base), file=output)
+        if changes:
+            result = _check(root, language, args)
     if args.format == "json":
-        print(report.as_json(result, root))
+        print(report.as_json(result, base))
     elif args.format == "github":
-        print(report.github(result, root))
+        print(report.github(result, base))
     else:
-        print(report.text(result, root, args.verbose))
+        print(report.text(result, base, args.verbose))
     if result.findings:
         return 1
     # Never let a run that checked nothing look like a pass.

@@ -4,18 +4,19 @@ build-backend = "hatchling.build"
 
 [project]
 name = "depfloor"
-version = "0.2.0"
-description = "Statically check that your Python code works with the oldest dependency versions you claim to support"
+version = "0.3.0"
+description = "Statically check that your Python or JavaScript code works with the oldest dependency versions you claim to support"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = ["packaging>=22"]
-keywords = ["dependencies", "lower-bounds", "compatibility", "static-analysis", "packaging"]
+keywords = ["dependencies", "lower-bounds", "compatibility", "static-analysis", "packaging", "npm", "semver"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
+  "Programming Language :: JavaScript",
   "Programming Language :: Python :: 3",
   "Topic :: Software Development :: Quality Assurance",
   "Typing :: Typed",

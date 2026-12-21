@@ -1,0 +1,503 @@
+# ruff: noqa: E501
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import tarfile
+import time
+
+import pytest
+
+from depfloor import cli
+from depfloor.api import State
+from depfloor.index import PackageIndexError
+from depfloor.javascript import registry as registry_module
+from depfloor.javascript.package import JsPackage, JsSymbol
+from depfloor.javascript.registry import Registry, Tarball, read_package
+from depfloor.javascript.semver import Range, SemVer
+from depfloor.javascript.tokens import tokenize
+
+# -- versions ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("declared", "allowed", "refused"),
+    [
+        # Taken from the documentation of node-semver.
+        ("1.2.3 - 2.3.4", ["1.2.3", "2.3.4"], ["1.2.2", "2.3.5"]),
+        ("1.2 - 2.3.4", ["1.2.0"], ["1.1.9"]),
+        ("1.2.3 - 2.3", ["2.3.9"], ["2.4.0"]),
+        ("1.2.3 - 2", ["2.9.9"], ["3.0.0"]),
+        ("*", ["0.0.0", "9.9.9"], ["1.0.0-beta"]),
+        ("", ["1.0.0"], []),
+        ("1.x", ["1.0.0", "1.9.9"], ["2.0.0", "0.9.9"]),
+        ("1.2.x", ["1.2.0"], ["1.3.0"]),
+        ("1", ["1.5.0"], ["2.0.0"]),
+        ("~1.2.3", ["1.2.3", "1.2.9"], ["1.3.0", "1.2.2"]),
+        ("~1.2", ["1.2.0"], ["1.3.0"]),
+        ("~1", ["1.9.0"], ["2.0.0"]),
+        ("~0.2.3", ["0.2.5"], ["0.3.0"]),
+        ("^1.2.3", ["1.2.3", "1.9.0"], ["2.0.0", "2.0.0-0", "1.2.2"]),
+        ("^0.2.3", ["0.2.9"], ["0.3.0"]),
+        ("^0.0.3", ["0.0.3"], ["0.0.4"]),
+        ("^0.0.x", ["0.0.9"], ["0.1.0"]),
+        ("^0.0", ["0.0.9"], ["0.1.0"]),
+        ("^0.x", ["0.9.0"], ["1.0.0"]),
+        ("^1.2.3-beta.2", ["1.2.3-beta.4", "1.2.3"], ["1.2.4-beta.2", "1.2.3-beta.1"]),
+        (">1.2.7 <1.3.0", ["1.2.8"], ["1.2.7", "1.3.0"]),
+        (">= 1.2.7", ["1.2.7"], ["1.2.6"]),
+        (">1.2", ["1.3.0"], ["1.2.9"]),
+        ("<=1.2", ["1.2.9"], ["1.3.0"]),
+        ("^1.0.0 || ^3.0.0", ["1.1.0", "3.1.0"], ["2.0.0"]),
+        ("v1.2.3", ["1.2.3"], ["1.2.4"]),
+    ],
+)
+def test_ranges(declared, allowed, refused):
+    parsed = Range.parse(declared)
+    assert [v for v in allowed if not parsed.allows(SemVer.parse(v))] == []
+    assert [v for v in refused if parsed.allows(SemVer.parse(v))] == []
+
+
+@pytest.mark.parametrize(
+    "declared",
+    ["latest", "workspace:*", "git+https://x/y", "file:../x", "npm:other@^1", "user/repo"],
+)
+def test_what_is_not_a_range(declared):
+    with pytest.raises(ValueError, match="invalid range"):
+        Range.parse(declared)
+
+
+def test_version_order():
+    order = "1.0.0-alpha 1.0.0-alpha.1 1.0.0-beta 1.0.0-beta.2 1.0.0-beta.11 1.0.0-rc.1 1.0.0"
+    versions = [SemVer.parse(v) for v in order.split()]
+    assert sorted(reversed(versions)) == versions
+
+
+# -- tokens ------------------------------------------------------------------
+
+
+def test_tokens_skip_comments_strings_templates_and_regexes():
+    source = (
+        "a /* import */ // import\n"
+        "b = `import ${ `x` + '}' } import`;\n"
+        "c = /import[/]'/g; d = 4 / 2 / 1;\n"
+        "e = '\\'import'"
+    )
+    assert "import" not in [t.text for t in tokenize(source)]
+    assert [t.text for t in tokenize(source) if t.kind == "name"] == list("abcde")
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "(",
+        "{",
+        "`${",
+        '"\\',
+        "/*",
+        "/[",
+        "a.b(",
+        "exports=",
+        "try{",
+        "exports={...a,",
+        "Object.keys(a).forEach(",
+        "Object.assign(exports,require('./a'),",
+        "__export(",
+        "x1=exports=1;",
+        "/x(",
+        "if(a)",
+        "`${a}`/",
+    ],
+)
+def test_strange_files_do_not_take_forever(tmp_path, piece):
+    from depfloor.javascript.usage import find_usages
+
+    source = piece * 20_000
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    start = time.monotonic()
+    find_usages(tmp_path / "a.js")
+    package({"index.js": source}).state(JsSymbol("lib", "a"))
+    assert time.monotonic() - start < 10
+
+
+# -- what a package exports --------------------------------------------------
+
+
+def package(files: dict[str, str], **manifest: object) -> JsPackage:
+    raw = {"package.json": json.dumps({"name": "lib", **manifest}), **files}
+    return JsPackage({path: text.encode() for path, text in raw.items()})
+
+
+def states(found: JsPackage, *names: str, specifier: str = "lib") -> str:
+    """One letter for each name: exists, missing or unknown."""
+    return "".join(found.state(JsSymbol(specifier, name)).value[0] for name in names)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "export const a = 1, z = 2;",
+        "export function a() {}",
+        "export async function* a() {}",
+        "export class a {}",
+        "const b = 1; export { b as a };",
+        "export { a } from './other.js';",
+        "export * as a from './other.js';",
+    ],
+)
+def test_names_in_modules(source):
+    found = package({"index.js": source, "other.js": "export const a = 1;"}, type="module")
+    assert states(found, "a", "missing") == "em"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "exports.a = 1;",
+        "module.exports.a = 1;",
+        "exports['a'] = 1;",
+        "module.exports = { a, b: 2 };",
+        "module.exports = { a() {} };",
+        "Object.defineProperty(exports, 'a', { get() { return 1; } });",
+        "function f() {}\nf.a = 1;\nmodule.exports = f;",
+        "var f = module.exports = {};\nexports = module.exports;\nexports.a = 1;",
+        "0 && (module.exports = { a });",
+        "__exportStar(require('./other'), exports);",
+        "module.exports = require('./other');",
+        "const o = require('./b'); o.a = 1; module.exports = o;",
+    ],
+)
+def test_names_in_commonjs(source):
+    found = package({"index.js": source, "other.js": "exports.a = 1;", "b.js": ""})
+    assert states(found, "a", "missing") == "em"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "for (const k of names) exports[k] = 1; var a;",
+        "module.exports = build(); /* a */",
+        "Object.assign(exports, others); var a;",
+        "module.exports = { ...others }; var a;",
+        "helper(exports); var a;",
+        "module.exports = /* a */",
+        "var f = module.exports = function () {}; merge(f, { a });",
+        "const f = {}; if (enableA) { f.a = 1; } module.exports = f;",
+        "if (!stable) { exports.a = 1; }",
+    ],
+)
+def test_names_that_code_composes_are_uncertain(source):
+    assert states(package({"index.js": source}), "a") == "u"
+
+
+def test_members_that_another_file_may_add():
+    files = {"index.js": "module.exports = require('./a.js');", "a.js": "exports.b = 1;"}
+    assert states(package(files), "b", "c") == "em"
+    files["c.js"] = "require('./a.js').c = 1;"
+    assert states(package(files), "b", "c") == "eu"
+
+
+def test_an_object_behind_other_variables():
+    # This is how React 16 was built.
+    source = """var React = { a: f }; React.b = 1;
+        var React$2 = Object.freeze({ default: React });
+        var React$3 = (React$2 && React) || React$2;
+        var react = React$3.default || React$3;
+        module.exports = react; var c;"""
+    assert states(package({"index.js": source}), "a", "b", "c") == "eeu"
+    source = "var o = { a: 1 }; var x = make(o) || o.p; module.exports = x;"
+    assert states(package({"index.js": source}), "a") == "u"
+
+
+def test_names_of_other_packages_are_uncertain_unless_they_can_be_read():
+    files = {"package.json": b'{"name": "lib", "dependencies": {"x": "^1"}}'}
+    other = package({"index.js": "export const a = 1;"}, name="x")
+    for source in ("export * from 'x';", "module.exports = require('x');"):
+        files["index.js"] = source.encode()
+        assert states(JsPackage(files), "a", "b") == "uu"
+        assert states(JsPackage(files, lambda name, declared: other), "a", "b") == "em"
+
+
+def test_default_and_members_of_functions():
+    module = package({"index.js": "export const a = 1;"}, type="module")
+    common = package({"index.js": "module.exports = function () {};"})
+    assert states(module, "default") == "m"
+    assert states(common, "default", "call", "on") == "euu"
+    assert module.state(JsSymbol("lib", "nope", of_default=True)) is State.UNKNOWN
+
+
+def test_exports_map():
+    found = package(
+        {"dist/a.js": "export const a = 1;", "dist/x/y.js": "export const b = 1;"},
+        type="module",
+        exports={".": {"types": "./a.d.ts", "import": "./dist/a.js"}, "./x/*": "./dist/x/*.js"},
+    )
+    assert states(found, "a", "b") == "em"
+    assert states(found, "b", specifier="lib/x/y") == "e"
+    assert found.state(JsSymbol("lib/other")) is State.MISSING
+    # The file is there, and older tools would load it.
+    assert found.state(JsSymbol("lib/dist/a.js")) is State.UNKNOWN
+
+
+def test_names_that_only_some_builds_have_are_uncertain():
+    files = {"a.js": "export const a = 1, b = 1;", "b.js": "export const a = 1;"}
+    found = package(files, exports={"browser": "./a.js", "default": "./b.js"})
+    assert states(found, "a", "b", "c") == "eum"
+
+
+def test_without_an_exports_map_every_file_can_be_imported():
+    found = package({"index.js": "", "sub/index.js": "exports.a = 1", "b.js": ""}, main="index")
+    assert states(found, "a", specifier="lib/sub") == "e"
+    assert found.state(JsSymbol("lib/b")) is State.EXISTS
+    assert found.state(JsSymbol("lib/c")) is State.MISSING
+
+
+def test_files_that_cannot_be_read_make_answers_uncertain():
+    files = {"package.json": b"{}", "index.js": b"module.exports = load();", "big.js": None}
+    assert states(JsPackage(files), "a") == "u"
+
+
+def test_cyclic_modules():
+    files = {"index.js": "export * from './b.js';", "b.js": "export * from './index.js';"}
+    assert states(package(files, type="module"), "a") == "m"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "class A { g() {} } module.exports = new A();",
+        "module.exports = function () { return { g: 1 } }();",
+        "exports.default = { g() {} }; module.exports = exports.default;",
+        "var c = { g: 1 }; module['exports'] = c;",
+        "Object.assign(module.exports, require('./a'), require('./b'));",
+        "const o = wrap(require('./a')); module.exports = o; /* g */",
+        "f.extend({ g: function(){} }); module.exports = f;",
+        "exports.g ??= 1;",
+        "(function (factory) { factory(exports); })(function (lib) { lib['g'] = 1; });",
+        "module.exports = { get g() { return 1 } };",
+        "module.exports = { async g() {} };",
+        "module.exports = { *g() {} };",
+        "module.exports = require('./names.json');",
+    ],
+)
+def test_commonjs_names_are_never_missing_by_mistake(source):
+    found = package({"index.js": source, "a.js": "", "b.js": "exports.g = 1;"})
+    assert states(found, "g") in ("e", "u")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "export const q = s => `x${s.replace(/`/g, '')}`;",
+        'let i=1,r=i++/2,s={u:"a/b"};',
+        "function f(t){ if (t) /`/.test(t); }",
+        "function f(t){}\n/[`{]/.test('a');",
+        "const a=`${ x /* ` */ }`;",
+        "export const a = () => import('./a.js'), b = x.const,\n c = import.meta.url;",
+        "const o = { type: new X(), a: `${`}`}` };",
+    ],
+)
+def test_module_names_after_difficult_code(source):
+    found = package({"index.js": source + "export const g = 1;"}, type="module")
+    assert states(found, "g") in ("e", "u")
+    found = package({"index.js": f"export const y = 1;{source}export const g = 1;"})
+    assert states(found, "g") in ("e", "u")
+
+
+def test_lists_continue_after_imports():
+    source = "export const a = () => import('./a.js'), g = 2, b = x.const, c = 3;"
+    assert states(package({"index.js": source}), "a", "g", "b", "c", "d") == "eeeem"
+
+
+def test_packages_that_pass_each_other_on_do_not_take_forever():
+    names = range(80)
+    files = {f"s{n}.js": "".join(f"export * from 'lib/s{m}.js';" for m in names) for n in names}
+    raw = {k: v.encode() for k, v in files.items()}
+    raw["package.json"] = b'{"name": ["x"], "main": "s0.js", "dependencies": {"lib": "*"}}'
+    found = JsPackage(raw, lambda name, declared: found)
+    start = time.monotonic()
+    assert states(found, "a") in ("u", "m")
+    assert time.monotonic() - start < 10
+
+
+# -- whole projects ----------------------------------------------------------
+
+
+class FakeRegistry:
+    def __init__(self, packages: dict[str, dict[str, dict[str, str]]], latest: str | None = None):
+        self.packages = packages
+        self.latest = SemVer.parse(latest) if latest else None
+
+    def releases(self, name):
+        if name not in self.packages:
+            raise PackageIndexError("HTTP 404")
+        found = {SemVer.parse(v): (name, v) for v in self.packages[name]}
+        return found, self.latest or max(found)
+
+    def package(self, tarball):
+        name, version = tarball
+        return package(self.packages[name][version], type="module")
+
+
+OLD = {"index.js": "export const f = 1; export default class { old() {} }"}
+NEW = {"index.js": "export const f = 1, g = 2; export default class { }", "sub.js": ""}
+RELEASES = {"lib": {"1.0.0": OLD, "1.1.0": OLD, "1.2.0": NEW, "1.3.0": NEW}}
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    def write(code: str, declared: str = "^1.0.0", latest: str | None = None, name="index.ts"):
+        manifest = {"name": "app", "dependencies": {"lib": declared}}
+        (tmp_path / "package.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        (tmp_path / name).write_text(code, encoding="utf-8")
+        monkeypatch.setattr(cli, "Registry", lambda url: FakeRegistry(RELEASES, latest))
+        return tmp_path
+
+    return write
+
+
+def found(root, capsys) -> list[str]:
+    cli.main([str(root), "--format", "json"])
+    data = json.loads(capsys.readouterr().out)
+    assert data["failed"] == []
+    return [f"{f['symbol']} {f['boundary_version']}" for f in data["findings"]]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import { g } from 'lib';",
+        "import { f, g as h } from 'lib';",
+        "import x, { g } from 'lib';",
+        "import * as lib from 'lib'; lib.g();",
+        "const { g } = require('lib'); g();",
+        "const lib = require('lib'); new lib.g();",
+        "require('lib').g();",
+        "export { g } from 'lib';",
+        "import * as L from 'lib'; const x = <L.g a='1'>it's</L.g>;",
+    ],
+)
+def test_new_names_are_found(project, capsys, code):
+    assert found(project(code), capsys) == ["lib.g 1.2.0"]
+
+
+def test_new_files_are_found(project, capsys):
+    assert found(project("import 'lib/sub';"), capsys) == ["lib/sub 1.2.0"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import { f } from 'lib';",
+        "import { nowhere } from 'lib';",
+        "import type { g } from 'lib';",
+        "import { type g, f } from 'lib';",
+        "import * as lib from 'lib'; if (lib.g) lib.g();",
+        "import * as lib from 'lib'; const x = lib.g ? lib.g() : 1;",
+        "import * as lib from 'lib'; 'g' in lib && lib.g();",
+        "import * as lib from 'lib'; lib.g?.();",
+        "import * as lib from 'lib'; typeof lib.g === 'function' && lib.g();",
+        "import * as lib from 'lib'; function x(lib) { lib.g(); }",
+        "import * as lib from 'lib'; x.map((lib) => lib.g());",
+        "let lib; try { lib = require('lib').g(); } catch {}",
+        "import { g } from 'lib'; // depfloor: ignore",
+        "// import { g } from 'lib';",
+        "const text = `import { g } from 'lib';`;",
+        "import { g } from './lib';",
+        "import * as lib from 'lib'; function x() { const [lib] = load(); lib.g(); }",
+        "import * as lib from 'lib'; function x([lib]) { lib.g(); }",
+        "import * as lib from 'lib'; for (const { lib } of xs) { lib.g(); }",
+        "function a() { const m = require('./o'); m.g(); } function b() { const m = require('lib'); m.f(); }",
+        "let m = require('lib'); if (old) m = require('./shim'); m.g();",
+        "const { g = () => 1 } = require('lib'); g();",
+        "import * as lib from 'lib'; if (isFunction(lib.g)) lib.g();",
+        "import * as lib from 'lib'; if (lib['g']) lib.g();",
+        "import * as lib from 'lib'; if (Object.hasOwn(lib, 'g')) lib.g();",
+        "import * as lib from 'lib'; if (lib.version >= '2') lib.g();",
+        "import * as lib from 'lib'; if (libVersion > 1) { lib.g(); }",
+        "import * as lib from 'lib'; const a: Array<lib.g> = [];",
+    ],
+)
+def test_no_false_alarms(project, capsys, code):
+    assert found(project(code), capsys) == []
+
+
+def test_npm_prefers_the_latest_tag(project, capsys):
+    assert found(project("import { g } from 'lib';", latest="1.1.0"), capsys) == []
+
+
+def test_tests_and_other_packages_are_not_sources(project, capsys):
+    root = project("import { f } from 'lib';")
+    for path in ("a.test.ts", "node_modules/z/a.js", "packages/b/a.js", "types.d.ts"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text("import { g } from 'lib';", encoding="utf-8")
+    (root / "packages/b/package.json").write_text("{}", encoding="utf-8")
+    assert found(root, capsys) == []
+
+
+def test_what_cannot_be_checked_is_not_a_pass(project, capsys):
+    assert cli.main([str(project("import 'lib';", "latest"))]) == 2
+    assert "latest is not a range of versions" in capsys.readouterr().out
+    assert cli.main([str(project("import 'lib';", "*"))]) == 2
+    assert "no lower bound declared" in capsys.readouterr().out
+
+
+# -- registry ----------------------------------------------------------------
+
+
+def tarball(files: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, text in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(text)
+            archive.addfile(info, io.BytesIO(text.encode()))
+    return buffer.getvalue()
+
+
+def test_registry_reads_and_verifies(monkeypatch, tmp_path):
+    data = tarball({"package/package.json": '{"type": "module"}', "package/index.js": "export{a}"})
+    integrity = "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode()
+    dist = {"tarball": "https://registry.npmjs.org/lib.tgz", "integrity": integrity}
+    answer = {
+        "dist-tags": {"latest": "1.0.0"},
+        "versions": {"1.0.0": {"dist": dist}, "bad": {"dist": dist}, "2.0.0": {}, "3.0.0": None},
+    }
+    bodies = {"lib": json.dumps(answer).encode(), "lib.tgz": data}
+
+    def fake_get(url, limit, headers=None):
+        return bodies[url.rsplit("/", 1)[1]], {}, url
+
+    monkeypatch.setattr(registry_module, "get", fake_get)
+    registry = Registry(cache=tmp_path)
+    releases, latest = registry.releases("lib")
+    assert list(releases) == [latest] == [SemVer((1, 0, 0))]
+    assert states(registry.package(releases[latest]), "a", "b") == "em"
+
+    # Served from the cache, but not if somebody changed that.
+    bodies["lib.tgz"] = b"other"
+    registry.fetch(releases[latest])
+    next((tmp_path / "npm").iterdir()).write_bytes(b"changed")
+    with pytest.raises(PackageIndexError, match="checksum mismatch"):
+        registry.fetch(releases[latest])
+
+
+@pytest.mark.parametrize("name", ["../x", "a/b", "@a/b/c", "a b", ".npmrc", "", "a?b"])
+def test_strange_package_names_are_refused(name):
+    with pytest.raises(PackageIndexError, match="invalid package name"):
+        Registry().releases(name)
+
+
+def test_archives_with_another_top_directory():
+    files = {"react/package.json": "{}", "react/index.js": "exports.a = 1"}
+    assert states(read_package(tarball(files)), "a") == "e"
+
+
+def test_old_releases_have_only_a_sha1():
+    item = {"tarball": "/x.tgz", "shasum": "A" * 40}
+    base = "https://registry.npmjs.org/x"
+    assert registry_module._tarball(item, base) == Tarball(
+        "https://registry.npmjs.org/x.tgz", "sha1", "a" * 40
+    )

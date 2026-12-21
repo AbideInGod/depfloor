@@ -189,7 +189,7 @@ def _dependencies(
     return list(found.values()), skipped
 
 
-def _excluded(path: str, patterns: list[str]) -> bool:
+def excluded(path: str, patterns: list[str]) -> bool:
     return any(fnmatchcase(path, p) or path.startswith(p.rstrip("/") + "/") for p in patterns)
 
 
@@ -223,6 +223,6 @@ def find_sources(
         for file in [base] if base.is_file() else base.rglob("*.py"):
             hidden = any(part.startswith(".") for part in file.relative_to(base).parts)
             shown = file.relative_to(root) if file.is_relative_to(root) else file
-            if not hidden and not _excluded(shown.as_posix(), exclude):
+            if not hidden and not excluded(shown.as_posix(), exclude):
                 files.add(file)
     return sorted(files), own

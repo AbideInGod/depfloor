@@ -7,6 +7,7 @@ import secrets
 from pathlib import Path
 
 from .check import Finding, Result, suggested_floors
+from .fix import Change
 
 
 def _relative(path: Path, root: Path) -> str:
@@ -25,6 +26,8 @@ def _explain(finding: Finding) -> str:
     where = f"{finding.package} {finding.broken}"
     if finding.kind == "too-new":
         text = f"{finding.symbol} does not exist in {where}, which `{finding.declared}` allows"
+        if finding.floor and not finding.boundary:
+            return text + f"; added in {finding.floor} or earlier"
         return text + (f"; added in {finding.boundary}" if finding.boundary else "")
     text = f"{finding.symbol} no longer exists in {where}, which `{finding.declared}` allows"
     return text + (f"; removed in {finding.boundary}" if finding.boundary else "")
@@ -42,11 +45,12 @@ def text(result: Result, root: Path, verbose: bool = False) -> str:
     floors = suggested_floors(result)
     if floors:
         lines.append("Raise these lower bounds, or guard the newer API:")
-        lines += [f"    {name}>={version}" for name, version in sorted(floors.items())]
+        for name, version in sorted(floors.items()):
+            lines.append("    HAI 1.3" if name == "LOLCODE" else f"    {name}>={version}")
         lines.append("")
     if verbose:
         lines += [f"checked {name} {low} .. {high}" for name, low, high in result.checked]
-        lines += [f"not imported {name}" for name in result.unused]
+        lines += [f"not imported, or only with a guard: {name}" for name in result.unused]
     lines += [f"skipped {name}: {reason}" for name, reason in result.skipped]
     lines += [f"failed {name}: {reason}" for name, reason in result.failed]
     lines += [f"failed {_relative(p, root)}: {reason}" for p, reason in result.unparsed]
@@ -55,6 +59,17 @@ def text(result: Result, root: Path, verbose: bool = False) -> str:
     checked = len(result.checked)
     lines.append(f"{summary}; {checked} dependenc{'y' if checked == 1 else 'ies'} checked")
     return "\n".join(map(printable, lines))
+
+
+def fixed(changes: list[Change], left: list[str], root: Path) -> str:
+    lines = [
+        f"fixed {_relative(c.path, root)}:{c.line}: {c.name}: {c.before} -> {c.after}"
+        for c in changes
+    ]
+    lines += [f"could not raise {name}: please edit it yourself" for name in left]
+    if any(c.name != "HAI" for c in changes):
+        lines.append("If you have a lock file, update it now.")
+    return "\n".join(map(printable, [*lines, ""]))
 
 
 def as_json(result: Result, root: Path) -> str:

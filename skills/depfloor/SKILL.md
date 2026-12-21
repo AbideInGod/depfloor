@@ -1,0 +1,42 @@
+---
+name: depfloor
+description: Check that code works with the oldest and newest dependency versions a project allows. Use after adding or changing an import, a dependency or a version range in a Python or JavaScript/TypeScript project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
+---
+
+# depfloor
+
+You know which APIs a library has, but not reliably in which release each one appeared.
+depfloor looks it up: it downloads the oldest and the newest release that the project
+allows and compares them with what the code uses. It runs none of that code.
+
+## Check
+
+```bash
+uvx depfloor --format json
+```
+
+Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py` or `package.json`.
+It needs [uv](https://docs.astral.sh/uv/). In a monorepo, run it once for each package.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Nothing found |
+| 1 | `findings` lists symbols that are missing at one end of a range |
+| 2 | The check is incomplete: read `failed` and `skipped`, and do not call it a pass |
+
+## Act on a finding
+
+- `kind: "too-new"`: the oldest allowed release lacks the symbol. Either raise the lower
+  bound, with `uvx depfloor --fix`, or keep the bound and guard the use with a fallback.
+  A higher bound can be a breaking change for the users of a library, so ask if you
+  cannot tell which one the project prefers.
+- `kind: "removed"`: the newest allowed release lacks the symbol. Move to the replacement,
+  or add an upper bound. `--fix` does not do this.
+- After `--fix`, update the lock file, run the tests, and show the changed ranges.
+- If a finding is wrong because a caller already checks the version, add
+  `# depfloor: ignore` (or `// depfloor: ignore`) to that line. Do not ignore a whole
+  package to make the check pass.
+
+A clean result is not a guarantee. depfloor does not see methods called on instances,
+compiled modules, or changes in behaviour. It lists dependencies without a lower bound as
+skipped.

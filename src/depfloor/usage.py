@@ -8,6 +8,7 @@ import warnings
 from collections.abc import Iterable, Iterator, Set
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from .api import Symbol, dotted, is_type_checking, names_in
 
@@ -27,7 +28,7 @@ Function = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
 
 @dataclass(frozen=True)
 class Usage:
-    symbol: Symbol
+    symbol: Any  # Symbol, or what another language uses instead
     path: Path
     line: int
     column: int

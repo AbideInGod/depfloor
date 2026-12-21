@@ -113,7 +113,7 @@ def entry(filename: str, **extra: object) -> dict:
 
 def serve(monkeypatch, body: bytes, headers: dict | None = None) -> None:
     monkeypatch.setattr(
-        index, "_get", lambda *a: (body, headers or {}, "https://example.com/simple/lib/")
+        index, "get", lambda *a: (body, headers or {}, "https://example.com/simple/lib/")
     )
 
 
@@ -184,7 +184,7 @@ def test_malformed_index_entries_are_skipped(monkeypatch, tmp_path):
 )
 def test_unsafe_urls_and_redirects_are_refused(url, previous):
     with pytest.raises(PackageIndexError):
-        index._check_url(url, previous)
+        index.check_url(url, previous)
     if previous:
         request = urllib.request.Request(previous)
         with pytest.raises(PackageIndexError):
@@ -234,13 +234,13 @@ def test_only_temporary_errors_are_retried(monkeypatch, code, expected):
     monkeypatch.setattr(urllib.request.OpenerDirector, "open", fail)
     monkeypatch.setattr(index.time, "sleep", lambda seconds: None)
     with pytest.raises(PackageIndexError, match=f"HTTP {code}"):
-        index._get("https://example.com/", 10)
+        index.get("https://example.com/", 10)
     assert len(calls) == expected
 
 
 def test_only_http_urls_are_opened():
     with pytest.raises(PackageIndexError, match="non-HTTP"):
-        index._get("file:///etc/passwd", 10)
+        index.get("file:///etc/passwd", 10)
 
 
 # -- archives ------------------------------------------------------------
@@ -382,7 +382,7 @@ def test_clean_project_exits_zero(app):
 def test_unused_dependencies_are_not_a_failure(app, capsys):
     (app / "app.py").write_text("import json\n", encoding="utf-8")
     assert cli.main([str(app), "-v"]) == 0
-    assert "not imported lib" in capsys.readouterr().out
+    assert "with a guard: lib" in capsys.readouterr().out
 
 
 def test_checking_nothing_is_not_a_pass(app):

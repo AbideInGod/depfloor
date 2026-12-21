@@ -76,6 +76,19 @@ KNOWN_BASES: dict[tuple[Path, str], type] = {
     (("typing",), "NamedTuple"): _NamedTuple,
 }
 
+# Decorators that return the class itself, without changing how it is called.
+PLAIN_DECORATORS = {
+    (("typing",), "final"), (("typing_extensions",), "final"),
+    (("typing",), "runtime_checkable"), (("typing_extensions",), "runtime_checkable"),
+    (("functools",), "total_ordering"),
+}  # fmt: skip
+DATACLASS = (("dataclasses",), "dataclass")
+# Their __new__ accepts anything, so that only __init__ matters.
+PLAIN_EXCEPTIONS = {
+    BaseException, Exception, ArithmeticError, LookupError, KeyError, IndexError,
+    RuntimeError, NotImplementedError, TypeError, ValueError,
+}  # fmt: skip
+
 # None: bound to a value we do not model.
 Binding = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | Target | None
 
@@ -153,7 +166,10 @@ class Package:
                 self._opaque.add(name)
         # A stub beside real source is harmless; alone it may be incomplete.
         self._opaque -= real
-        self.top_level = {n[0] for n in (*self._sources, *self._opaque)}
+        found = {*self._sources, *self._opaque}
+        self.top_level = {name[0] for name in found}
+        # Regular packages, which cannot be shared with other distributions.
+        self.regular = {n[0] for n in found & self._directories if len(n) == 1}
 
     # -- modules -----------------------------------------------------------
 
@@ -307,8 +323,10 @@ class Package:
             if isinstance(only, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 return State.EXISTS, FunctionRef(ref.module, only)
             return State.EXISTS, None
+        dataclass, plain = self._decorators(ref)
         unknown = bool(
-            ref.node.decorator_list
+            not plain
+            or (dataclass is not None and name.startswith("__"))
             or ref.node.keywords
             or ref.module.dynamic
             or ref.module.patches_classes
@@ -318,6 +336,8 @@ class Package:
         for base in bases:
             if base is None:
                 unknown = True
+            elif isinstance(base, type) and base in PLAIN_EXCEPTIONS and name == "__new__":
+                continue
             elif isinstance(base, type):
                 if getattr(base, name, None) is not getattr(object, name, None):
                     return State.EXISTS, None
@@ -335,9 +355,14 @@ class Package:
 
     def _accepts(self, resolved: Resolved, keyword: str) -> State:
         if isinstance(resolved, ClassRef):
-            if resolved.node.decorator_list or resolved.node.keywords:
+            dataclass, plain = self._decorators(resolved)
+            if not plain or resolved.node.keywords:
                 return State.UNKNOWN
-            if self._class_member(resolved, "__new__")[1] is not object:
+            if dataclass is not None:
+                state = self._dataclass_accepts(resolved, dataclass, keyword)
+                if state is not None:
+                    return state
+            elif self._class_member(resolved, "__new__")[1] is not object:
                 return State.UNKNOWN
             resolved = self._class_member(resolved, "__init__")[1]
         if not isinstance(resolved, FunctionRef):
@@ -349,6 +374,48 @@ class Package:
         if any(a.arg == keyword for a in (*args.args, *args.kwonlyargs)):
             return State.EXISTS
         return State.UNKNOWN if args.kwarg else State.MISSING
+
+    def _decorators(self, ref: ClassRef) -> tuple[ast.expr | None, bool]:
+        """The dataclass decorator, and whether all decorators are understood."""
+        dataclass = None
+        plain = True
+        for decorator in ref.node.decorator_list:
+            function = decorator.func if isinstance(decorator, ast.Call) else decorator
+            target = _imported(ref.module, dotted(function))
+            if target == DATACLASS:
+                dataclass = decorator
+            elif target not in PLAIN_DECORATORS:
+                plain = False
+        return dataclass, plain
+
+    def _dataclass_accepts(self, ref: ClassRef, decorator: ast.expr, keyword: str) -> State | None:
+        """What a generated __init__ accepts, or None if the class has its own."""
+        if isinstance(decorator, ast.Call) and any(
+            k.arg in (None, "init") for k in decorator.keywords
+        ):
+            return State.UNKNOWN
+        if ref.module.patches_classes:
+            return State.UNKNOWN
+        fields: dict[str, State] = {}
+        for stmt in ref.node.body:
+            match stmt:
+                case ast.FunctionDef(name="__init__"):
+                    return None
+                case ast.AnnAssign(target=ast.Name(id=name), annotation=kind, value=value):
+                    # ClassVar and field(init=False) are not parameters.
+                    special = isinstance(value, ast.Call) or "ClassVar" in ast.unparse(kind)
+                    fields[name] = State.UNKNOWN if special else State.EXISTS
+                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Pass():
+                    pass
+                case ast.Expr(value=ast.Constant()):
+                    pass
+                case ast.Assign(targets=[ast.Name(id=name)]) if name != "__init__":
+                    pass
+                case _:
+                    return State.UNKNOWN  # It may define __init__ or more fields.
+        if keyword in fields:
+            return fields[keyword]
+        return State.UNKNOWN if ref.node.bases else State.MISSING
 
 
 # -- reading source --------------------------------------------------------
@@ -400,6 +467,21 @@ def _python_class(module: Module, path: Path) -> type | None:
     return found if isinstance(found, type) else None
 
 
+def _imported(module: Module, path: Path | None) -> tuple[Path, str] | None:
+    """Where a name used in ``module`` was imported from."""
+    options = module.bindings.get(path[0], []) if path else []
+    if not path or len(options) != 1 or not isinstance(options[0], Target):
+        return None
+    target = options[0]
+    names = path[1:] if target.name is None else (target.name, *path[1:])
+    return (target.module, names[0]) if len(names) == 1 else None
+
+
+def _is_main(node: ast.stmt) -> TypeGuard[ast.If]:
+    """Whether the body only runs for a script, which nobody can import from."""
+    return isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'"
+
+
 def _absolute(package: Path, level: int, module: str | None) -> Path | None:
     """Resolve an import statement found inside ``package``."""
     if level > len(package):
@@ -444,6 +526,9 @@ def _collect(body: Iterable[ast.stmt], module: Module, is_package: bool) -> None
                 module.type_only.update(types.bindings)
                 stack += stmt.orelse[::-1]
                 continue
+            case ast.If() if _is_main(stmt):
+                stack += stmt.orelse[::-1]
+                continue
             case ast.Assign(targets=targets, value=value):
                 if any(dotted(t) in STRING_BINDINGS for t in targets):
                     _collect_exports(value, module)
@@ -485,9 +570,16 @@ def _collect_exports(value: ast.expr, module: Module) -> None:
 def _collect_dynamic(tree: ast.Module, module: Module) -> None:
     """Spot modules that gain names in ways that reading cannot see."""
     # Packages with a __path__ of their own share it with other distributions.
-    if "__getattr__" in module.bindings or "__path__" in module.bindings:
+    if "__path__" in module.bindings:
         module.dynamic = True
-    harmless: set[ast.AST] = set()
+    if "__getattr__" in module.bindings:
+        names = _getattr_names(tree, module)
+        if names is None:
+            module.dynamic = True
+        else:
+            for name in names:
+                module.bind(name, None)
+    harmless = _read_only_namespaces(tree)
     stack: list[tuple[ast.AST, bool]] = [(tree, False)]
     while stack:
         node, in_function = stack.pop()
@@ -515,28 +607,207 @@ def _collect_dynamic(tree: ast.Module, module: Module) -> None:
         stack += [(child, in_function) for child in ast.iter_child_nodes(node)]
 
 
+def _read_only_namespaces(tree: ast.Module) -> set[ast.AST]:
+    """``locals()`` in ``f(locals())`` where the function ``f`` only reads it."""
+    functions: dict[str, list[ast.FunctionDef]] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.FunctionDef):
+            functions.setdefault(stmt.name, []).append(stmt)
+    harmless: set[ast.AST] = set()
+    for stmt in tree.body:
+        match stmt:
+            case ast.Expr(value=ast.Call(func=ast.Name(id=name), args=[argument], keywords=[])):
+                defined = functions.get(name, [])
+                if len(defined) == 1 and _only_reads_argument(defined[0]):
+                    harmless.add(argument)
+    return harmless
+
+
+def _only_reads_argument(function: ast.FunctionDef) -> bool:
+    if len(function.args.args) != 1 or function.decorator_list:
+        return False
+    name = function.args.args[0].arg
+    uses = {n for n in ast.walk(function) if isinstance(n, ast.Name) and n.id == name}
+    reads = {
+        n.value
+        for n in ast.walk(function)
+        if isinstance(n, ast.Attribute) and n.attr in ("items", "keys", "values", "get", "copy")
+    }
+    return uses <= reads
+
+
+def _getattr_names(tree: ast.Module, module: Module) -> set[str] | None:
+    """The names that a module's ``__getattr__`` provides, or None if that is unclear.
+
+    Understands functions that compare the name with constants, or look it up in a
+    literal of the same module, and otherwise raise an exception.
+    """
+    function = module.bindings["__getattr__"][0] if module.bindings["__getattr__"] else None
+    if (
+        len(module.bindings["__getattr__"]) != 1
+        or not isinstance(function, ast.FunctionDef)
+        or function not in tree.body
+        or len(function.args.args) != 1
+        or function.decorator_list
+    ):
+        return None
+    parameter = function.args.args[0].arg
+    literals: dict[str, set[str] | None] = {}
+    for stmt in tree.body:
+        match stmt:
+            case (
+                ast.Assign(targets=[ast.Name(id=name)], value=value)
+                | ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as value)
+            ):
+                literals[name] = None if name in literals else _strings(value)
+    # Only trust literals that nothing else in the file can change.
+    reads: set[ast.AST] = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[other]):
+                reads.add(other)
+            case ast.Subscript(value=other) | ast.Attribute(value=other):
+                reads.add(other)  # The others of these are sorted out below.
+            case ast.For(iter=other) | ast.comprehension(iter=other) | ast.Starred(value=other):
+                reads.add(other)
+            case ast.Call(func=ast.Name(id="dict" | "len" | "list" | "set" | "sorted" | "tuple")):
+                reads.update(node.args)
+    stored: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in literals:
+            if not isinstance(node.ctx, ast.Load):
+                stored[node.id] = stored.get(node.id, 0) + 1
+            elif node not in reads:
+                literals[node.id] = None
+    for name in literals:
+        if stored.get(name) != 1 or len(module.bindings.get(name, [])) != 1:
+            literals[name] = None
+    for node in ast.walk(tree):
+        match node:
+            case ast.Attribute(value=ast.Name(id=name), attr=attr) if attr not in (
+                "get", "items", "keys", "values",
+            ):  # fmt: skip
+                literals.pop(name, None)
+            case ast.Subscript(value=ast.Name(id=name), ctx=ast.Store() | ast.Del()):
+                literals.pop(name, None)
+            case ast.AugAssign(target=ast.Name(id=name)):
+                literals.pop(name, None)
+            case ast.Global(names=changed):
+                for name in changed:
+                    literals.pop(name, None)
+
+    def is_name(node: ast.expr) -> bool:
+        return isinstance(node, ast.Name) and node.id == parameter
+
+    def known(node: ast.expr) -> set[str] | None:
+        return literals.get(node.id) if isinstance(node, ast.Name) else _strings(node)
+
+    found: set[str] = set()
+
+    def allowed(test: ast.expr, operator: type[ast.cmpop], many: type[ast.cmpop]) -> bool:
+        """Whether the test is ``name == "x"`` or ``name in NAMES``; remembers the names."""
+        match test:
+            case ast.Compare(left=left, ops=[op], comparators=[other]) if is_name(left):
+                # `name in "xyz"` would look for a part of the string.
+                expected = operator if isinstance(other, ast.Constant) else many
+                names = known(other) if isinstance(op, expected) else None
+                if names is not None:
+                    found.update(names)
+                    return True
+            case ast.BoolOp(op=ast.Or(), values=values) if operator is ast.Eq:
+                return all(allowed(v, operator, many) for v in values)
+            case ast.BoolOp(op=ast.And(), values=values) if operator is ast.Eq:
+                return any(allowed(v, operator, many) for v in values)
+        return False
+
+    def check(body: list[ast.stmt]) -> bool:
+        """Whether ``body`` only returns a value for the names in ``found``."""
+        for stmt in body:
+            if isinstance(stmt, ast.Raise):
+                return True
+            if isinstance(stmt, ast.If):
+                if allowed(stmt.test, ast.Eq, ast.In):
+                    if not check(stmt.orelse):
+                        return False
+                    continue
+                if (
+                    allowed(stmt.test, ast.NotEq, ast.NotIn)
+                    and stmt.body
+                    and isinstance(stmt.body[-1], ast.Raise)
+                ):
+                    return True
+            if not isinstance(stmt, (ast.Import, ast.ImportFrom, ast.Expr, ast.Pass)) or any(
+                is_name(n) for n in ast.walk(stmt) if isinstance(n, ast.expr)
+            ):
+                return False
+        return True
+
+    # Falling off the end would return None for every other name.
+    guarded = any(
+        isinstance(s, ast.If)
+        and isinstance(s.body[-1], ast.Raise)
+        and allowed(s.test, ast.NotEq, ast.NotIn)
+        for s in function.body
+    )
+    ends = guarded or _ends_in_raise(function.body)
+    return found if ends and check(function.body) else None
+
+
+def _ends_in_raise(body: list[ast.stmt]) -> bool:
+    """Whether a name that no condition selects leads to an exception."""
+    if not body:
+        return False
+    last = body[-1]
+    return isinstance(last, ast.Raise) or (isinstance(last, ast.If) and _ends_in_raise(last.orelse))
+
+
+def _strings(node: ast.expr) -> set[str] | None:
+    """The strings in a literal, or the keys of a dictionary."""
+    if isinstance(node, ast.Dict):
+        items: list[ast.expr | None] = list(node.keys)
+    elif isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        items = list(node.elts)
+    else:
+        items = [node]
+    found = {
+        item.value
+        for item in items
+        if isinstance(item, ast.Constant) and isinstance(item.value, str)
+    }
+    return found if len(found) == len(items) else None
+
+
 # -- reading archives ------------------------------------------------------
 
 
 class _Files:
     """Collects sources while bounding how much a hostile archive can unpack."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        source: tuple[str, ...] = SOURCE,
+        listed: tuple[str, ...] | None = SOURCE + COMPILED,
+        limit: int = MAX_TOTAL_SOURCE,
+    ) -> None:
+        """Reads files ending in ``source``, and records names ending in ``listed``."""
+        self.source = source
+        self.listed = listed
+        self.limit = limit
         self.files: dict[str, bytes | None] = {}
         self.total = 0
 
     def wants_data(self, path: str, size: int) -> bool:
         """Record the file and return whether its content should be read."""
-        if not path.endswith(SOURCE + COMPILED):
+        if self.listed is not None and not path.endswith(self.listed):
             return False
         if len(path) > MAX_PATH or len(self.files) >= MAX_FILES:
             raise ArchiveError("archive has too many files or too long paths")
         self.files[path] = None
-        return path.endswith(SOURCE) and size <= MAX_SOURCE
+        return path.endswith(self.source) and size <= MAX_SOURCE
 
     def add(self, path: str, data: bytes) -> None:
         self.total += len(data)
-        if self.total > MAX_TOTAL_SOURCE:
+        if self.total > self.limit:
             raise ArchiveError("archive contains too much source code")
         self.files[path] = data
 
@@ -577,8 +848,13 @@ class _BoundedGzip(gzip.GzipFile):
         return super().seek(offset, whence)
 
 
-def _read_tar(data: bytes) -> dict[str, bytes | None]:
-    found = _Files()
+def read_tar(
+    data: bytes,
+    source: tuple[str, ...] = SOURCE,
+    listed: tuple[str, ...] | None = SOURCE + COMPILED,
+    limit: int = MAX_TOTAL_SOURCE,
+) -> dict[str, bytes | None]:
+    found = _Files(source, listed, limit)
     try:
         with (
             _BoundedGzip(fileobj=io.BytesIO(data)) as stream,
@@ -610,7 +886,7 @@ def read_wheel(data: bytes) -> Package:
 
 
 def read_sdist(data: bytes, filename: str) -> Package:
-    raw = _read_zip(data) if filename.endswith(".zip") else _read_tar(data)
+    raw = _read_zip(data) if filename.endswith(".zip") else read_tar(data)
     # Drop the "name-version/" directory and a source root such as "src/".
     inner = {p.split("/", 1)[1]: content for p, content in raw.items() if "/" in p}
     roots = [r for r in ("src/", "lib/", "python/") if f"{r}__init__.py" not in inner]
