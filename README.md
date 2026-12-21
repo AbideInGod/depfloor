@@ -16,10 +16,11 @@
 
 <p>Does your code work with the oldest dependency versions you allow? What about the newest? <strong>depfloor</strong> checks both ends of the range and shows you where an API was added or removed.</p>
 <a name="quick-start"></a><h2>Quick start</h2>
-<p>Run this with <a href="https://docs.astral.sh/uv/">uv</a> in the directory containing your <code>pyproject.toml</code>.</p>
+<p>Run this with <a href="https://docs.astral.sh/uv/">uv</a> in your project's directory.</p>
 <pre><code class="language-bash">uvx depfloor
 </code></pre>
 <p>depfloor needs Python 3.12 or newer. Your project can target older Python versions.</p>
+<p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, or <code>setup.py</code>, which it reads without running.</p>
 <a name="example"></a><h2>Example</h2>
 <p>Litestar 2.25.0 declared <code>anyio&gt;=3</code> but imported <code>anyio.Path</code>. Tests on the latest AnyIO can pass while users on 3.0.0 get an import error. Here is one of the 31 findings from that scan.</p>
 <pre><code class="language-text">anyio.Path does not exist in anyio 3.0.0, which `&gt;=3` allows; added in 3.3.0
@@ -66,10 +67,17 @@ Raise these lower bounds, or guard the newer API:
 <p>depfloor downloads and reads the source of both releases. It never installs, imports, or runs your project or its dependencies.</p>
 <a name="configuration"></a><h2>Configuration</h2>
 <details>
+<summary><strong>Set up GitHub Actions</strong></summary>
+<p>Add these steps to a workflow job to see findings on pull requests.</p>
+<pre><code class="language-yaml">- uses: actions/checkout@v7
+- uses: AbideInGod/depfloor@v0.2.0
+</code></pre>
+</details>
+<details>
 <summary><strong>Set up pre-commit</strong></summary>
 <p>Add this entry under <code>repos:</code> in <code>.pre-commit-config.yaml</code> to run depfloor with <a href="https://pre-commit.com">pre-commit</a>.</p>
 <pre><code class="language-yaml">- repo: https://github.com/AbideInGod/depfloor
-  rev: v0.1.0
+  rev: v0.2.0
   hooks:
     - id: depfloor
 </code></pre>
@@ -119,6 +127,7 @@ Raise these lower bounds, or guard the newer API:
 ignore = [&quot;lib&quot;, &quot;otherlib.new_thing&quot;]  # Package or exact symbol from the report
 source = [&quot;src&quot;]                        # Directories to scan
 exclude = [&quot;src/app/_vendor/*&quot;]         # Paths to skip
+requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read your dependencies
 </code></pre>
 <p>By default, depfloor looks in <code>src/</code> or the package named after your project.</p>
 </details>
@@ -159,7 +168,7 @@ exclude = [&quot;src/app/_vendor/*&quot;]         # Paths to skip
 <li>Instance calls such as <code>client = Client(); client.new_method()</code>.</li>
 <li>Compiled modules and names created at runtime.</li>
 <li>Dependencies without a lower bound, which depfloor lists as skipped.</li>
-<li>Dependencies declared outside <code>[project]</code>, including Poetry-specific tables, and dependencies supplied dynamically.</li>
+<li>Dependencies that a <code>setup.py</code> computes. depfloor reports an error or lists them as skipped.</li>
 <li>Changes that affect only intermediate releases while both endpoints expose the same API.</li>
 </ul>
 </details>

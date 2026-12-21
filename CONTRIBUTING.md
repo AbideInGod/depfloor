@@ -15,7 +15,9 @@ $ uv run ruff check && uv run ruff format && uv run mypy
 
 | Module | Job |
 | --- | --- |
-| `project.py` | Reads `pyproject.toml` and finds source files |
+| `metadata.py` | Finds the declared dependencies, wherever they are |
+| `setup_py.py` | Reads a `setup.py` without running it |
+| `project.py` | Combines the requirements and finds source files |
 | `usage.py` | Lists the third-party symbols and keyword arguments the source uses |
 | `index.py` | Lists and downloads releases |
 | `api.py` | Answers "does this symbol exist in this release?" from the archive |
@@ -41,7 +43,7 @@ Each of these is a real gap, listed by the benchmark as `missed`:
 - Classes built by `@dataclass` or `attrs`: work out their `__init__` keywords.
 - Modules with a `__getattr__` that only handles deprecated names, such as `pytest`.
 - Keyword arguments of symbols that are re-exported from a submodule of the same name.
-- Reading dependencies from Poetry's own table and from `setup.cfg`.
+- Poetry constraints with alternatives (`^1 || ^2`).
 - Methods called on instances (`client = Client(); client.new_method()`).
 
 Please open an issue before a large change, and add a test for every behaviour you change.

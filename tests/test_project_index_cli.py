@@ -17,7 +17,8 @@ from depfloor import cli, index
 from depfloor.api import ArchiveError, State, Symbol, read_sdist, read_wheel
 from depfloor.check import Result
 from depfloor.index import Index, PackageIndexError
-from depfloor.project import Dependency, ProjectError, load_project
+from depfloor.metadata import ProjectError
+from depfloor.project import Dependency, load_project
 from depfloor.report import github
 
 PYTHONS = ["3.12.99"]
@@ -423,4 +424,4 @@ def test_names_cannot_inject_output(tmp_path):
 
 def test_missing_project(tmp_path, capsys):
     assert cli.main([str(tmp_path)]) == 2
-    assert "no pyproject.toml" in capsys.readouterr().err
+    assert "no dependencies found" in capsys.readouterr().err

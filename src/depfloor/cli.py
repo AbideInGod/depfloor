@@ -10,7 +10,8 @@ from pathlib import Path
 from . import __version__, report
 from .check import check
 from .index import DEFAULT_INDEX, Index
-from .project import ProjectError, load_project
+from .metadata import ProjectError
+from .project import load_project
 
 
 def main(argv: list[str] | None = None) -> int:

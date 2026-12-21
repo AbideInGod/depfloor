@@ -3,28 +3,25 @@
 from __future__ import annotations
 
 import re
-import tomllib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from itertools import product
 from pathlib import Path
-from typing import Any
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from .metadata import ProjectError, read_metadata, read_pyproject, strings, table
+
 PYTHON_MINORS = range(7, 31)
+MAX_REQUIREMENTS = 20_000
 NOT_SOURCE = {
     "tests", "test", "testing", "docs", "doc", "examples", "example", "benchmarks",
     "scripts", "tools", "build", "dist", "node_modules", "venv", "env",
 }  # fmt: skip
-
-
-class ProjectError(Exception):
-    """The project cannot be checked; the message is meant for the user."""
 
 
 @dataclass
@@ -63,71 +60,47 @@ class Project:
     skipped: list[tuple[str, str]] = field(default_factory=list)
 
 
-def _strings(value: Any, where: str) -> list[str]:
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise ProjectError(f"{where} must be a list of strings")
-    return value
-
-
-def _table(parent: dict[str, Any], key: str, where: str) -> dict[str, Any]:
-    value = parent.get(key, {})
-    if not isinstance(value, dict):
-        raise ProjectError(f"{where}.{key} must be a table".lstrip("."))
-    return value
-
-
 def load_project(root: Path) -> Project:
-    path = root / "pyproject.toml"
-    try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise ProjectError(f"no pyproject.toml in {root}") from None
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError) as exc:
-        raise ProjectError(f"cannot read {path}: {exc}") from exc
-
-    meta = data.get("project")
-    if not isinstance(meta, dict) or not isinstance(meta.get("name"), str):
-        raise ProjectError(f"{path} has no [project] table with a name (PEP 621)")
-    dynamic = _strings(meta.get("dynamic", []), "project.dynamic")
-    if "dependencies" in dynamic:
-        raise ProjectError("dependencies are dynamic; depfloor needs them in pyproject.toml")
-
-    name = canonicalize_name(meta["name"])
-    base = _strings(meta.get("dependencies", []), "project.dependencies")
-    extras = [
-        _strings(reqs, f"project.optional-dependencies.{extra}")
-        for extra, reqs in _table(meta, "optional-dependencies", "project").items()
-    ]
-    config = _table(_table(data, "tool", ""), "depfloor", "tool")
-    unknown = set(config) - {"ignore", "source", "exclude"}
+    if not root.is_dir():
+        raise ProjectError(f"{root} is not a directory")
+    pyproject = read_pyproject(root)
+    config = table(pyproject, "tool", "depfloor")
+    unknown = set(config) - {"ignore", "source", "exclude", "requirements"}
     if unknown:
         raise ProjectError(f"unknown [tool.depfloor] keys: {', '.join(sorted(unknown))}")
+    ignore, source, exclude, requirements = (
+        strings(config.get(key, []), f"tool.depfloor.{key}")
+        for key in ("ignore", "source", "exclude", "requirements")
+    )
 
-    pythons = _pythons(str(meta.get("requires-python", "")))
-    ignore = _strings(config.get("ignore", []), "tool.depfloor.ignore")
-    deps, skipped = _dependencies(base, extras, name, pythons)
-    exclude = _strings(config.get("exclude", []), "tool.depfloor.exclude")
-    source = _strings(config.get("source", []), "tool.depfloor.source")
+    metadata = read_metadata(root, pyproject, requirements)
+    name = canonicalize_name(metadata.name)
+    pythons = _pythons(metadata.requires_python)
+    dependencies, skipped = _dependencies(metadata.base, metadata.extras, name, pythons)
     sources, own_modules = find_sources(root, name, source, exclude)
     return Project(
         root=root,
         name=name,
-        dependencies=deps,
+        dependencies=dependencies,
         sources=sources,
         own_modules=own_modules,
         ignore=set(ignore),
-        skipped=skipped,
+        skipped=metadata.skipped + skipped,
     )
 
 
 def _pythons(requires: str) -> list[str]:
     try:
-        spec = SpecifierSet(requires)
+        specs = [SpecifierSet(alternative) for alternative in requires.split("||")]
     except InvalidSpecifier as exc:
         raise ProjectError(f"invalid requires-python: {exc}") from exc
+
+    def allowed(version: str) -> bool:
+        return any(spec.contains(version) for spec in specs)
+
     # The high patch number comes first so that ">=3.9.2" still includes 3.9.
     candidates = [[f"3.{m}.{patch}" for patch in (99, *range(50))] for m in PYTHON_MINORS]
-    found = [next(filter(spec.contains, versions), None) for versions in candidates]
+    found = [next(filter(allowed, versions), None) for versions in candidates]
     pythons = [version for version in found if version]
     if not pythons:
         raise ProjectError(f"requires-python {requires!r} allows no known Python version")
@@ -182,16 +155,24 @@ def _dependencies(
                 parsed.append((name, requirement))
         return parsed
 
-    groups = [parse(base), *map(parse, extras)]
-    markers = " ".join(str(r.marker) for group in groups for _, r in group if r.marker)
+    groups = [parse(list(dict.fromkeys(group))) for group in (base, *extras)]
+    if sum(map(len, groups)) > MAX_REQUIREMENTS:
+        raise ProjectError(f"more than {MAX_REQUIREMENTS} requirements")
+    markers = {str(r.marker): r.marker for group in groups for _, r in group if r.marker}
+    # Many environments select the same requirements; combine those only once.
+    selections: dict[frozenset[str], list[str]] = {}
+    for environment in _environments(pythons, " ".join(markers)):
+        active = frozenset(text for text, m in markers.items() if m.evaluate(environment))
+        selections.setdefault(active, []).append(environment["python_full_version"])
+
     found: dict[str, Dependency] = {}
-    for environment in _environments(pythons, markers):
+    for active, versions in selections.items():
         required: dict[str, SpecifierSet] = {}
         for position, group in enumerate(groups):
             # An extra is installed on top of the base requirements.
             combined: dict[str, SpecifierSet] = {}
             for name, requirement in group:
-                if requirement.marker and not requirement.marker.evaluate(environment):
+                if requirement.marker and str(requirement.marker) not in active:
                     continue
                 known = combined.get(name, required.get(name, SpecifierSet()))
                 combined[name] = known & requirement.specifier
@@ -199,10 +180,12 @@ def _dependencies(
                 dependency = found.setdefault(name, Dependency(name, [], []))
                 if spec not in dependency.specifiers:
                     dependency.specifiers.append(spec)
-                if environment["python_full_version"] not in dependency.pythons:
-                    dependency.pythons.append(environment["python_full_version"])
+                dependency.pythons += versions
             if position == 0:
                 required = combined
+    for dependency in found.values():
+        used = set(dependency.pythons)
+        dependency.pythons = [python for python in pythons if python in used]
     return list(found.values()), skipped
 
 
@@ -224,7 +207,7 @@ def find_sources(
     else:
         module = re.sub(r"[-.]", "_", name)
         entries = [p for p in root.iterdir() if p.name.lower().replace("-", "_") == module]
-        entries += [p for p in root.glob("*.py") if p.stem.lower() == module]
+        entries += [p for p in root.glob("*.py") if p.stem.lower() == module and module != "setup"]
         bases = [p for p in entries if p.is_dir() or p.suffix == ".py"] or [
             p
             for p in root.iterdir()

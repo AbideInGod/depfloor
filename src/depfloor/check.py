@@ -13,7 +13,9 @@ from packaging.version import Version
 from .api import ArchiveError, Package, State, Symbol, read_sdist, read_wheel, wheel_package
 from .index import Archive, Index, PackageIndexError, TooLargeError
 from .project import Dependency, Project
-from .usage import Usage, find_usages
+from .usage import Usage, find_flags, find_usages
+
+UNPARSABLE = (OSError, SyntaxError, ValueError, RecursionError, MemoryError)
 
 
 @dataclass
@@ -75,10 +77,18 @@ class Releases:
 def check(project: Project, index: Index, locate: bool = True) -> Result:
     result = Result(skipped=list(project.skipped))
     by_symbol: dict[Symbol, list[Usage]] = defaultdict(list)
+    flags: set[str] = set()
+    parsed: list[Path] = []
     for path in project.sources:
         try:
-            usages = find_usages(path)
-        except (OSError, SyntaxError, ValueError, RecursionError, MemoryError) as exc:
+            flags |= find_flags(path)
+            parsed.append(path)
+        except UNPARSABLE as exc:
+            result.unparsed.append((path, str(exc)))
+    for path in parsed:
+        try:
+            usages = find_usages(path, flags)
+        except UNPARSABLE as exc:
             result.unparsed.append((path, str(exc)))
             continue
         for usage in usages:

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 (2026-12-21)
+
+- Reads dependencies from Poetry's own table, `setup.cfg`, and `setup.py` (without running it).
+- Reads dynamic dependencies from setuptools requirement files and hatch metadata hooks.
+- New setting `requirements`, for projects whose dependencies cannot be read otherwise.
+- A GitHub Action.
+- `pyproject.toml` is no longer required.
+- Fewer false alarms: version checks stored in a variable are understood across files.
+
 ## 0.1.0 (2026-12-21)
 
 First release.

@@ -1,0 +1,24 @@
+name: depfloor
+description: Check that your code works with the oldest dependency versions you claim to support
+branding:
+  icon: layers
+  color: blue
+
+inputs:
+  path:
+    description: The project's directory
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
+    - shell: bash
+      env:
+        DEPFLOOR_SOURCE: ${{ github.action_path }}
+        DEPFLOOR_PATH: ${{ inputs.path }}
+      run: >-
+        uvx --no-config --python ">=3.12" --from "$DEPFLOOR_SOURCE"
+        depfloor --format github -- "$DEPFLOOR_PATH"

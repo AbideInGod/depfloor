@@ -3,6 +3,7 @@ from conftest import symbols
 from packaging.version import Version
 
 from depfloor.check import suggested_floors
+from depfloor.usage import find_flags, find_usages
 
 
 def lib(old: str, new: str, middle: str | None = None) -> dict:
@@ -338,3 +339,39 @@ def test_ignore_setting(run, entry):
 def test_unparsable_source_is_reported_as_skipped(run):
     result = run("def (", lib(OLD, NEW))
     assert len(result.unparsed) == 1
+
+
+@pytest.mark.parametrize(
+    ("flag", "expected"),
+    [
+        ("import lib\nNEW = lib.VERSION >= (3,)", []),
+        ("try:\n    import lib.x\n    NEW = True\nexcept ImportError:\n    NEW = False", []),
+        ("import os\nNEW = os.name == 'nt'", ["lib.g"]),
+    ],
+)
+def test_version_flags_from_other_files_are_guards(tmp_path, flag, expected):
+    (tmp_path / "compat.py").write_text(flag, encoding="utf-8")
+    code = "import lib\nfrom .compat import NEW\nif NEW:\n    lib.g()\n"
+    (tmp_path / "use.py").write_text(code, encoding="utf-8")
+    flags = find_flags(tmp_path / "compat.py")
+    usages = find_usages(tmp_path / "use.py", flags)
+    assert [str(u.symbol) for u in usages if str(u.symbol) == "lib.g" and not u.guarded] == expected
+
+
+@pytest.mark.parametrize(
+    ("compat", "use", "guarded"),
+    [
+        ("NEW: bool = VERSION >= (2, 0)", "from .a import NEW as N\nif N: lib.g()", True),
+        ("NEW = VERSION >= (2, 0)", "from . import a\nif a.NEW: lib.g()", True),
+        ("ok = VERSION >= (2, 0)", "def f(ok):\n    if ok: lib.g()", False),
+        ("ok = VERSION >= (2, 0)", "if self.ok: lib.g()", False),
+        ("ok = VERSION >= (2, 0)", "ok = 1\nif ok: lib.g()", False),
+        ("client = make(api_version='3')", "from .a import client\nif client: lib.g()", False),
+        ("try: x()\nexcept OSError: ok = False", "from .a import ok\nif ok: lib.g()", False),
+    ],
+)
+def test_flags_only_count_where_they_are_visible(tmp_path, compat, use, guarded):
+    (tmp_path / "a.py").write_text(compat, encoding="utf-8")
+    (tmp_path / "b.py").write_text(f"import lib\n{use}", encoding="utf-8")
+    usages = find_usages(tmp_path / "b.py", find_flags(tmp_path / "a.py"))
+    assert [u.guarded for u in usages if str(u.symbol) == "lib.g"] == [guarded]

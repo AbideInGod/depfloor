@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 import warnings
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Set
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -21,6 +21,7 @@ GUARD_ERRORS = {
     "ImportError", "ModuleNotFoundError", "AttributeError", "TypeError", "Exception",
     "BaseException",
 }  # fmt: skip
+FLAG_ERRORS = {"ImportError", "ModuleNotFoundError", "AttributeError"}
 Function = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
 
 
@@ -46,13 +47,80 @@ class Scope:
         self.names[name] = symbol
 
 
-def find_usages(path: Path) -> list[Usage]:
-    """Raises ``SyntaxError`` or ``ValueError`` if the file cannot be parsed."""
-    source = path.read_bytes()
+def _parse(source: bytes, path: Path) -> ast.Module:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        tree = ast.parse(source, str(path))
-    finder = _Finder(path, tree)
+        return ast.parse(source, str(path))
+
+
+def find_flags(path: Path) -> set[str]:
+    """Global names that say which version is installed, such as ``NEW = VERSION >= (2, 0)``.
+
+    Raises ``SyntaxError`` or ``ValueError`` if the file cannot be parsed.
+    """
+    return _flags(_parse(path.read_bytes(), path))
+
+
+def _flags(tree: ast.Module) -> set[str]:
+    flags: set[str] = set()
+    for node in _local_nodes(tree.body):
+        match node:
+            case (
+                ast.Assign(targets=[ast.Name(id=name)], value=value)
+                | ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as value)
+            ) if _is_version_test(value):
+                flags.add(name)
+            case ast.ExceptHandler(type=ast.expr() as caught) if FLAG_ERRORS & set(
+                names_in(caught)
+            ):
+                # try: import lib; NEW = True
+                # except ImportError: NEW = False
+                for stmt in node.body:
+                    match stmt:
+                        case ast.Assign(
+                            targets=[ast.Name(id=name)], value=ast.Constant(value=bool())
+                        ):
+                            flags.add(name)
+    return flags
+
+
+def _is_version_test(value: ast.expr) -> bool:
+    match value:
+        case ast.Call(func=ast.Name(id="bool"), args=[inner]) | ast.UnaryOp(operand=inner):
+            return _is_version_test(inner)
+        case ast.Call(func=ast.Name(id="hasattr")):
+            return True
+        case ast.Compare() | ast.BoolOp():
+            return bool(GUARD.search(ast.unparse(value)))
+    return False
+
+
+def _visible_flags(tree: ast.Module, everywhere: Set[str]) -> tuple[set[str], set[str]]:
+    """Names of flags in this file, and names of modules that may contain flags."""
+    imported: set[str] = set()
+    modules: set[str] = set()
+    assigned: set[str] = set()
+    parameters: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                name = (alias.asname or alias.name).split(".")[0]
+                is_flag = isinstance(node, ast.ImportFrom) and alias.name in everywhere
+                (imported if is_flag else modules).add(name)
+        elif isinstance(node, ast.arg):
+            parameters.add(node.arg)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            assigned.add(node.id)
+    return ((imported - assigned) | _flags(tree)) - parameters, modules - assigned - parameters
+
+
+def find_usages(path: Path, flags: Set[str] = frozenset()) -> list[Usage]:
+    """``flags`` are what ``find_flags`` found in all files of the project.
+
+    Raises ``SyntaxError`` or ``ValueError`` if the file cannot be parsed.
+    """
+    source = path.read_bytes()
+    finder = _Finder(path, _parse(source, path), flags)
     lines = re.split(r"\r\n|\r|\n", source.decode("utf-8", "replace"))
     ignored = {number for number, line in enumerate(lines, 1) if IGNORE_COMMENT.search(line)}
     return [replace(u, guarded=True) if u.line in ignored else u for u in finder.usages]
@@ -132,8 +200,10 @@ def _scope(body: Iterable[ast.AST], args: ast.arguments | None = None) -> Scope:
 
 
 class _Finder(ast.NodeVisitor):
-    def __init__(self, path: Path, tree: ast.Module) -> None:
+    def __init__(self, path: Path, tree: ast.Module, flags: Set[str]) -> None:
         self.path = path
+        self.everywhere = flags
+        self.flags, self.modules = _visible_flags(tree, flags)
         self.usages: list[Usage] = []
         self.guarded = 0
         self.scopes = [_scope(tree.body)]
@@ -166,6 +236,16 @@ class _Finder(ast.NodeVisitor):
                 return base and Symbol(base.module, base.attrs + path[1:])
         return None
 
+    def _is_guard(self, test: ast.expr) -> bool:
+        for node in ast.walk(test):
+            if isinstance(node, ast.Name) and node.id in self.flags:
+                return True
+            if isinstance(node, ast.Attribute) and node.attr in self.everywhere:
+                path = dotted(node)
+                if path and path[0] in self.modules:
+                    return True
+        return bool(GUARD.search(ast.unparse(test)))
+
     # -- statements --------------------------------------------------------
 
     def _block(self, body: Iterable[ast.stmt]) -> None:
@@ -175,7 +255,7 @@ class _Finder(ast.NodeVisitor):
             # `if not hasattr(x, "y"): return` guards everything after it.
             if (
                 isinstance(stmt, ast.If)
-                and GUARD.search(ast.unparse(stmt.test))
+                and self._is_guard(stmt.test)
                 and isinstance(stmt.body[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break))
             ):
                 self.guarded += 1
@@ -200,7 +280,7 @@ class _Finder(ast.NodeVisitor):
         self.guarded -= guarded
 
     def _visit_condition(self, node: ast.If | ast.IfExp | ast.While) -> None:
-        self._visit_guarded(node, bool(GUARD.search(ast.unparse(node.test))))
+        self._visit_guarded(node, self._is_guard(node.test))
 
     visit_IfExp = visit_While = _visit_condition
 
@@ -211,7 +291,7 @@ class _Finder(ast.NodeVisitor):
             self._visit_condition(node)
 
     def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        self._visit_guarded(node, bool(GUARD.search(ast.unparse(node))))
+        self._visit_guarded(node, self._is_guard(node))
 
     def visit_Try(self, node: ast.Try | ast.TryStar) -> None:
         caught = {
