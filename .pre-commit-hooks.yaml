@@ -1,0 +1,7 @@
+- id: depfloor
+  name: depfloor
+  description: Check code against the oldest dependency versions it claims to support
+  entry: depfloor
+  language: python
+  pass_filenames: false
+  files: '(\.py|pyproject\.toml)$'

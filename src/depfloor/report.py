@@ -1,0 +1,106 @@
+"""Render results for people, scripts and GitHub Actions."""
+
+from __future__ import annotations
+
+import json
+import secrets
+from pathlib import Path
+
+from .check import Finding, Result, suggested_floors
+
+
+def _relative(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def printable(line: str) -> str:
+    """Names may come from anywhere: keep them from controlling a terminal or CI."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in line)
+
+
+def _explain(finding: Finding) -> str:
+    where = f"{finding.package} {finding.broken}"
+    if finding.kind == "too-new":
+        text = f"{finding.symbol} does not exist in {where}, which `{finding.declared}` allows"
+        return text + (f"; added in {finding.boundary}" if finding.boundary else "")
+    text = f"{finding.symbol} no longer exists in {where}, which `{finding.declared}` allows"
+    return text + (f"; removed in {finding.boundary}" if finding.boundary else "")
+
+
+def text(result: Result, root: Path, verbose: bool = False) -> str:
+    lines = []
+    for finding in result.findings:
+        lines.append(_explain(finding))
+        shown = finding.usages if verbose else finding.usages[:3]
+        lines += [f"    {_relative(u.path, root)}:{u.line}:{u.column}" for u in shown]
+        if len(shown) < len(finding.usages):
+            lines.append(f"    ... and {len(finding.usages) - len(shown)} more")
+        lines.append("")
+    floors = suggested_floors(result)
+    if floors:
+        lines.append("Raise these lower bounds, or guard the newer API:")
+        lines += [f"    {name}>={version}" for name, version in sorted(floors.items())]
+        lines.append("")
+    if verbose:
+        lines += [f"checked {name} {low} .. {high}" for name, low, high in result.checked]
+        lines += [f"not imported {name}" for name in result.unused]
+    lines += [f"skipped {name}: {reason}" for name, reason in result.skipped]
+    lines += [f"failed {name}: {reason}" for name, reason in result.failed]
+    lines += [f"failed {_relative(p, root)}: {reason}" for p, reason in result.unparsed]
+    count = len(result.findings)
+    summary = "no problems found" if not count else f"{count} problem{'s' * (count != 1)} found"
+    checked = len(result.checked)
+    lines.append(f"{summary}; {checked} dependenc{'y' if checked == 1 else 'ies'} checked")
+    return "\n".join(map(printable, lines))
+
+
+def as_json(result: Result, root: Path) -> str:
+    return json.dumps(
+        {
+            "findings": [
+                {
+                    "package": f.package,
+                    "declared": f.declared,
+                    "symbol": str(f.symbol),
+                    "kind": f.kind,
+                    "broken_version": str(f.broken),
+                    "working_version": str(f.works),
+                    "boundary_version": str(f.boundary) if f.boundary else None,
+                    "usages": [
+                        {"path": _relative(u.path, root), "line": u.line, "column": u.column}
+                        for u in f.usages
+                    ],
+                }
+                for f in result.findings
+            ],
+            "suggested_floors": {n: str(v) for n, v in sorted(suggested_floors(result).items())},
+            "checked": [
+                {"package": n, "floor": str(low), "newest": str(high)}
+                for n, low, high in result.checked
+            ],
+            "not_imported": result.unused,
+            "skipped": [{"name": n, "reason": r} for n, r in result.skipped],
+            "failed": [{"name": n, "reason": r} for n, r in result.failed]
+            + [{"name": _relative(p, root), "reason": r} for p, r in result.unparsed],
+        },
+        indent=2,
+    )
+
+
+def _escape(value: str, prop: bool = False) -> str:
+    value = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return value.replace(":", "%3A").replace(",", "%2C") if prop else value
+
+
+def github(result: Result, root: Path) -> str:
+    lines = [
+        f"::error file={_escape(_relative(u.path, root), True)},line={u.line},col={u.column},"
+        f"title=depfloor::{_escape(_explain(f))}"
+        for f in result.findings
+        for u in f.usages
+    ]
+    token = secrets.token_hex(16)  # Nothing in the text can be taken for a command.
+    return "\n".join([*lines, f"::stop-commands::{token}", text(result, root), f"::{token}::"])

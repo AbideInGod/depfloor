@@ -1,0 +1,622 @@
+"""Model a released package's API by parsing its archive, never importing it.
+
+Every question has three possible answers. ``MISSING`` is only given when the
+source leaves no room for doubt; anything dynamic, compiled or defined in another
+distribution is ``UNKNOWN``.
+"""
+
+from __future__ import annotations
+
+import abc
+import ast
+import builtins
+import enum
+import gzip
+import io
+import re
+import tarfile
+import warnings
+import zipfile
+import zlib
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+from typing import NamedTuple, TypeGuard
+
+# Limits for hostile archives. Larger source files are treated like compiled ones.
+MAX_SOURCE = 2 * 1024 * 1024
+MAX_TOTAL_SOURCE = 100 * 1024 * 1024
+MAX_UNPACKED = 1024 * 1024 * 1024
+MAX_FILES = 100_000
+MAX_PATH = 500
+MAX_STEPS = 5_000
+SOURCE = (".py", ".pyi")
+COMPILED = (".so", ".pyd", ".pyx", ".dylib")
+
+Path = tuple[str, ...]
+
+
+class State(enum.Enum):
+    EXISTS = "exists"
+    MISSING = "missing"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class Symbol:
+    """``attrs`` looked up on ``module``, optionally called with ``keyword``."""
+
+    module: Path
+    attrs: Path = ()
+    keyword: str | None = None
+
+    @property
+    def path(self) -> Path:
+        return self.module + self.attrs
+
+    def __str__(self) -> str:
+        path = ".".join(self.path)
+        return f"{path}({self.keyword}=)" if self.keyword else path
+
+
+@dataclass(frozen=True)
+class Target:
+    """Something imported into a module: a module, or a name from one."""
+
+    module: Path
+    name: str | None = None
+
+
+class _NamedTuple(NamedTuple):
+    pass
+
+
+KNOWN_BASES: dict[tuple[Path, str], type] = {
+    (("abc",), "ABC"): abc.ABC,
+    (("typing",), "Generic"): object,
+    (("typing",), "NamedTuple"): _NamedTuple,
+}
+
+# None: bound to a value we do not model.
+Binding = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | Target | None
+
+
+@dataclass
+class Module:
+    name: Path
+    bindings: dict[str, list[Binding]] = field(default_factory=dict)
+    stars: list[Path] = field(default_factory=list)
+    type_only: set[str] = field(default_factory=set)  # bound under `if TYPE_CHECKING:`
+    dynamic: bool = False
+    patches_classes: bool = False
+    patched: set[str] = field(default_factory=set)  # x in `anything.x = ...`
+
+    def bind(self, name: str, value: Binding) -> None:
+        values = self.bindings.setdefault(name, [])
+        if values and _is_overload(values[-1]):
+            values.pop()
+        # Two different bindings already mean that we cannot tell which one wins.
+        if len(values) < 2 and value not in values:
+            values.append(value)
+
+
+@dataclass
+class ClassRef:
+    module: Module
+    node: ast.ClassDef
+
+
+@dataclass
+class FunctionRef:
+    module: Module
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+
+
+# ``object`` stands for a member that every class inherits from it.
+Resolved = Module | ClassRef | FunctionRef | type | None
+
+
+class ArchiveError(Exception):
+    """The archive cannot be read; the message is meant for the user."""
+
+
+class _TooComplexError(Exception):
+    """Answering takes too long, which real packages never cause."""
+
+
+class Package:
+    def __init__(self, files: dict[str, bytes | None], complete: bool = True) -> None:
+        """``files`` maps archive paths to source; ``None`` marks compiled modules.
+
+        ``complete`` is false for sdists, whose build may generate more modules.
+        """
+        self.complete = complete
+        self._sources: dict[Path, list[bytes]] = {}
+        self._directories: set[Path] = set()
+        self._opaque: set[Path] = set()
+        self._modules: dict[Path, Module] = {}
+        self._steps = 0
+        real = set()
+        # .py before .pyi, so that real definitions are seen first.
+        for path in sorted(files, key=lambda p: (p.endswith(".pyi"), p)):
+            *parents, filename = path.split("/")
+            stem = filename.split(".", 1)[0]
+            name = tuple(parents) if stem == "__init__" else (*parents, stem)
+            if not name:
+                continue
+            self._directories.update(name[:i] for i in range(1, len(parents) + 1))
+            data = files[path]
+            if data is not None:
+                self._sources.setdefault(name, []).append(data)
+            if data is not None and path.endswith(".py"):
+                real.add(name)
+            else:
+                self._opaque.add(name)
+        # A stub beside real source is harmless; alone it may be incomplete.
+        self._opaque -= real
+        self.top_level = {n[0] for n in (*self._sources, *self._opaque)}
+
+    # -- modules -----------------------------------------------------------
+
+    def has_module(self, name: Path) -> bool:
+        return name in self._sources or name in self._opaque or name in self._directories
+
+    def module(self, name: Path) -> Module:
+        if name not in self._modules:
+            self._modules[name] = self._parse(name)
+        return self._modules[name]
+
+    def _parse(self, name: Path) -> Module:
+        # A directory without __init__.py may be shared with other distributions.
+        module = Module(name, dynamic=name in self._opaque or name not in self._sources)
+        for data in self._sources.get(name, []):
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    tree = ast.parse(data)
+                _collect(tree.body, module, name in self._directories)
+                _collect_dynamic(tree, module)
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                module.dynamic = True
+        return module
+
+    def _lookup(self, module: Module, name: str, seen: set[Path]) -> tuple[State, Resolved]:
+        """Find ``name`` in ``module`` and what it refers to, if we can tell."""
+        self._spend()
+        if module.name in seen:
+            return State.MISSING, None
+        seen.add(module.name)
+        unclear_star = False
+        starred: list[Resolved] = []
+        for star in module.stars:
+            if not self.has_module(star):
+                unclear_star = True
+                continue
+            state, resolved = self._lookup(self.module(star), name, seen)
+            if state is State.EXISTS:
+                starred.append(resolved)
+            unclear_star |= state is State.UNKNOWN
+        submodule = (*module.name, name)
+        if name in module.bindings:
+            resolved = self._follow(module, name)
+            # Do not guess whether the name, a star import or a submodule wins.
+            if starred or unclear_star or self.has_module(submodule):
+                resolved = resolved if isinstance(resolved, Module) else None
+            return State.EXISTS, resolved
+        if starred:
+            certain = len(starred) == 1 and not unclear_star and not self.has_module(submodule)
+            return State.EXISTS, starred[0] if certain else None
+        if self.has_module(submodule):
+            return State.EXISTS, self.module(submodule)
+        unknown = module.dynamic or unclear_star or name in module.type_only
+        unknown |= self._is_patched(module.name, name)
+        # The build of an sdist may generate the module that seems to be missing.
+        unknown |= not self.complete and module.name in self._directories
+        return (State.UNKNOWN if unknown else State.MISSING), None
+
+    def _is_patched(self, module: Path, name: str) -> bool:
+        """Whether the module or a parent package contains `something.name = ...`."""
+        parents = (module[:i] for i in range(1, len(module) + 1))
+        return any(p in self._sources and name in self.module(p).patched for p in parents)
+
+    def _follow(self, module: Module, name: str) -> Resolved:
+        options = module.bindings[name]
+        if len(options) != 1:
+            return None
+        binding = options[0]
+        if isinstance(binding, ast.ClassDef):
+            return ClassRef(module, binding)
+        if isinstance(binding, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return FunctionRef(module, binding)
+        if binding is None or not self.has_module(binding.module):
+            return None
+        if binding.name is None:
+            return self.module(binding.module)
+        if binding.module == module.name:  # `from . import submodule`
+            submodule = (*binding.module, binding.name)
+            return self.module(submodule) if self.has_module(submodule) else None
+        return self._lookup(self.module(binding.module), binding.name, set())[1]
+
+    # -- questions ---------------------------------------------------------
+
+    def state(self, symbol: Symbol) -> State:
+        self._steps = 0
+        try:
+            state, resolved = self._resolve(symbol)
+            if state is not State.EXISTS or symbol.keyword is None:
+                return state
+            return self._accepts(resolved, symbol.keyword)
+        except (_TooComplexError, RecursionError):
+            return State.UNKNOWN
+
+    def _spend(self) -> None:
+        self._steps += 1
+        if self._steps > MAX_STEPS:
+            raise _TooComplexError
+
+    def _resolve(self, symbol: Symbol) -> tuple[State, Resolved]:
+        name = symbol.module
+        if name[0] not in self.top_level:
+            return (State.MISSING if self.complete else State.UNKNOWN), None
+        for i in range(2, len(name) + 1):
+            if self.has_module(name[:i]):
+                continue
+            state, _ = self._lookup(self.module(name[: i - 1]), name[i - 1], set())
+            # A name that exists without being a module may be injected at runtime.
+            certain = state is State.MISSING and self.complete
+            return (State.MISSING if certain else State.UNKNOWN), None
+
+        current: Resolved = self.module(name)
+        for attr in symbol.attrs:
+            if isinstance(current, Module):
+                if attr.startswith("__"):  # __file__, __path__ and friends
+                    return State.UNKNOWN, None
+                state, current = self._lookup(current, attr, set())
+            elif isinstance(current, ClassRef):
+                state, current = self._class_member(current, attr)
+            else:
+                return State.UNKNOWN, None
+            if state is not State.EXISTS:
+                return state, None
+        return State.EXISTS, current
+
+    def _bases(self, ref: ClassRef) -> Iterator[ClassRef | type | None]:
+        for base in ref.node.bases:
+            path = dotted(base.value if isinstance(base, ast.Subscript) else base)
+            if path is None:
+                yield None
+                continue
+            known = _python_class(ref.module, path)
+            if known is not None:
+                yield known
+                continue
+            current: Resolved = ref.module
+            for part in path:
+                if isinstance(current, Module):
+                    current = self._lookup(current, part, set())[1]
+                else:
+                    current = None
+            yield current if isinstance(current, ClassRef) else None
+
+    def _class_member(self, ref: ClassRef, name: str) -> tuple[State, Resolved]:
+        self._spend()
+        body = Module(ref.module.name)
+        _collect(ref.node.body, body, False)
+        if name in body.bindings:
+            options = body.bindings[name]
+            only = options[0] if len(options) == 1 else None
+            if isinstance(only, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return State.EXISTS, FunctionRef(ref.module, only)
+            return State.EXISTS, None
+        unknown = bool(
+            ref.node.decorator_list
+            or ref.node.keywords
+            or ref.module.dynamic
+            or ref.module.patches_classes
+            or name in ref.module.patched
+        )
+        bases = [b for b in self._bases(ref) if b is not object]
+        for base in bases:
+            if base is None:
+                unknown = True
+            elif isinstance(base, type):
+                if getattr(base, name, None) is not getattr(object, name, None):
+                    return State.EXISTS, None
+            else:
+                state, resolved = self._class_member(base, name)
+                if state is State.EXISTS and resolved is not object:
+                    # With several bases, the method resolution order decides.
+                    return state, resolved if len(bases) == 1 and not unknown else None
+                unknown |= state is State.UNKNOWN
+        if unknown:
+            return State.UNKNOWN, None
+        if hasattr(object, name) or hasattr(type, name):
+            return State.EXISTS, object
+        return State.MISSING, None
+
+    def _accepts(self, resolved: Resolved, keyword: str) -> State:
+        if isinstance(resolved, ClassRef):
+            if resolved.node.decorator_list or resolved.node.keywords:
+                return State.UNKNOWN
+            if self._class_member(resolved, "__new__")[1] is not object:
+                return State.UNKNOWN
+            resolved = self._class_member(resolved, "__init__")[1]
+        if not isinstance(resolved, FunctionRef):
+            return State.UNKNOWN
+        for decorator in resolved.node.decorator_list:
+            if dotted(decorator) not in (("classmethod",), ("staticmethod",)):
+                return State.UNKNOWN
+        args = resolved.node.args
+        if any(a.arg == keyword for a in (*args.args, *args.kwonlyargs)):
+            return State.EXISTS
+        return State.UNKNOWN if args.kwarg else State.MISSING
+
+
+# -- reading source --------------------------------------------------------
+
+
+def dotted(node: ast.expr) -> Path | None:
+    """``a.b.c`` as a tuple, or None for any other expression."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return (node.id, *reversed(parts))
+
+
+def is_type_checking(node: ast.AST) -> TypeGuard[ast.If]:
+    """Whether the body of this ``if`` never runs."""
+    return isinstance(node, ast.If) and (dotted(node.test) or ("",))[-1] == "TYPE_CHECKING"
+
+
+def names_in(node: ast.AST) -> Iterator[str]:
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name):
+            yield child.id
+
+
+def _is_overload(binding: Binding) -> bool:
+    return isinstance(binding, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+        (dotted(d) or ("",))[-1] == "overload" for d in binding.decorator_list
+    )
+
+
+def _python_class(module: Module, path: Path) -> type | None:
+    """Base classes whose members we know because they are Python's own."""
+    options = module.bindings.get(path[0])
+    found: object = None
+    if options is None:
+        if len(path) == 1 and not module.stars:
+            found = getattr(builtins, path[0], None)
+    elif len(options) == 1 and isinstance(options[0], Target):
+        target = options[0]
+        attrs = path[1:] if target.name is None else (target.name, *path[1:])
+        if len(attrs) == 1:
+            if target.module == ("enum",):
+                found = getattr(enum, attrs[0], None)
+            else:
+                found = KNOWN_BASES.get((target.module, attrs[0]))
+    return found if isinstance(found, type) else None
+
+
+def _absolute(package: Path, level: int, module: str | None) -> Path | None:
+    """Resolve an import statement found inside ``package``."""
+    if level > len(package):
+        return None
+    base = package[: len(package) - level + 1] if level else ()
+    return base + (tuple(module.split(".")) if module else ())
+
+
+STRING_BINDINGS = (("__all__",), ("__slots__",))
+
+
+def _collect(body: Iterable[ast.stmt], module: Module, is_package: bool) -> None:
+    """Record every name the statements bind, whichever branch would run."""
+    package = module.name if is_package else module.name[:-1]
+    stack = list(body)[::-1]
+    while stack:
+        stmt = stack.pop()
+        match stmt:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                module.bind(stmt.name, stmt)
+                continue
+            case ast.Import():
+                for alias in stmt.names:
+                    parts = tuple(alias.name.split("."))
+                    if alias.asname:
+                        module.bind(alias.asname, Target(parts))
+                    else:
+                        module.bind(parts[0], Target(parts[:1]))
+                continue
+            case ast.ImportFrom():
+                source = _absolute(package, stmt.level, stmt.module)
+                for alias in stmt.names:
+                    if alias.name == "*":
+                        module.stars.append(source or ("?",))
+                    else:
+                        target = Target(source, alias.name) if source else None
+                        module.bind(alias.asname or alias.name, target)
+                continue
+            case ast.If() if is_type_checking(stmt):
+                types = Module(module.name)
+                _collect(stmt.body, types, is_package)
+                module.type_only.update(types.bindings)
+                stack += stmt.orelse[::-1]
+                continue
+            case ast.Assign(targets=targets, value=value):
+                if any(dotted(t) in STRING_BINDINGS for t in targets):
+                    _collect_exports(value, module)
+            case ast.AugAssign(target=target) | ast.AnnAssign(target=target):
+                if stmt.value and dotted(target) in STRING_BINDINGS:
+                    _collect_exports(stmt.value, module)
+        nested: list[ast.stmt] = []
+        for child in ast.iter_child_nodes(stmt):
+            if isinstance(child, ast.stmt):
+                nested.append(child)
+            elif isinstance(child, (ast.ExceptHandler, ast.match_case)):
+                nested += child.body
+                if isinstance(child, ast.ExceptHandler) and child.name:
+                    module.bind(child.name, None)
+                if isinstance(child, ast.match_case):
+                    module.dynamic = True
+            else:
+                _collect_stores(child, module)
+        stack += nested[::-1]
+
+
+def _collect_stores(node: ast.AST, module: Module) -> None:
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+            module.bind(child.id, None)
+        elif isinstance(child, (ast.Attribute, ast.Subscript)) and isinstance(child.ctx, ast.Store):
+            # `Class.method = ...` means that Class is not only what its body says.
+            for name in names_in(child.value):
+                module.bind(name, None)
+
+
+def _collect_exports(value: ast.expr, module: Module) -> None:
+    """Names listed in ``__all__`` or ``__slots__`` exist, even without a definition."""
+    for node in ast.walk(value):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            module.bindings.setdefault(node.value, [])
+
+
+def _collect_dynamic(tree: ast.Module, module: Module) -> None:
+    """Spot modules that gain names in ways that reading cannot see."""
+    # Packages with a __path__ of their own share it with other distributions.
+    if "__getattr__" in module.bindings or "__path__" in module.bindings:
+        module.dynamic = True
+    harmless: set[ast.AST] = set()
+    stack: list[tuple[ast.AST, bool]] = [(tree, False)]
+    while stack:
+        node, in_function = stack.pop()
+        if isinstance(node, ast.Global):
+            for name in node.names:
+                module.bind(name, None)
+        elif isinstance(node, ast.Attribute):
+            if isinstance(node.ctx, ast.Store) and dotted(node.value) != ("self",):
+                module.patched.add(node.attr)
+            if node.attr in ("modules", "declare_namespace"):
+                module.dynamic = True
+            elif node.attr in ("items", "keys", "values", "get", "copy"):
+                harmless.add(node.value)  # `locals().items()` only reads.
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            function = node.func.id
+            namespace = function == "globals" or (
+                function in ("vars", "locals") and not node.args and not in_function
+            )
+            if function == "exec" or (namespace and node not in harmless):
+                module.dynamic = True
+            elif function == "setattr":
+                module.patches_classes = True
+                module.dynamic |= not in_function
+        in_function |= isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+        stack += [(child, in_function) for child in ast.iter_child_nodes(node)]
+
+
+# -- reading archives ------------------------------------------------------
+
+
+class _Files:
+    """Collects sources while bounding how much a hostile archive can unpack."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes | None] = {}
+        self.total = 0
+
+    def wants_data(self, path: str, size: int) -> bool:
+        """Record the file and return whether its content should be read."""
+        if not path.endswith(SOURCE + COMPILED):
+            return False
+        if len(path) > MAX_PATH or len(self.files) >= MAX_FILES:
+            raise ArchiveError("archive has too many files or too long paths")
+        self.files[path] = None
+        return path.endswith(SOURCE) and size <= MAX_SOURCE
+
+    def add(self, path: str, data: bytes) -> None:
+        self.total += len(data)
+        if self.total > MAX_TOTAL_SOURCE:
+            raise ArchiveError("archive contains too much source code")
+        self.files[path] = data
+
+
+def _read_zip(data: bytes) -> dict[str, bytes | None]:
+    found = _Files()
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in archive.infolist():
+                # The other methods cannot be unpacked in bounded steps.
+                known = info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                if found.wants_data(info.filename, info.file_size) and known:
+                    with archive.open(info) as handle:
+                        found.add(info.filename, handle.read(info.file_size))
+    except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError, ValueError) as exc:
+        raise ArchiveError(f"unreadable archive: {exc}") from exc
+    return found.files
+
+
+class _BoundedGzip(gzip.GzipFile):
+    """tarfile trusts the sizes in headers, so refuse unreasonable reads here.
+
+    It seeks before each member, and may read one header in many small pieces.
+    """
+
+    since_seek = 0
+
+    def read(self, size: int | None = -1) -> bytes:
+        if size is None or size < 0 or self.since_seek + size > 2 * MAX_SOURCE:
+            raise ArchiveError("archive has an oversized header")
+        self.since_seek += size
+        return super().read(size)
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if offset > MAX_UNPACKED:
+            raise ArchiveError("archive is too large when unpacked")
+        self.since_seek = 0
+        return super().seek(offset, whence)
+
+
+def _read_tar(data: bytes) -> dict[str, bytes | None]:
+    found = _Files()
+    try:
+        with (
+            _BoundedGzip(fileobj=io.BytesIO(data)) as stream,
+            tarfile.open(fileobj=stream, mode="r:") as archive,
+        ):
+            for count, member in enumerate(archive):
+                if count > MAX_FILES:
+                    raise ArchiveError("archive has too many files or too long paths")
+                if member.isfile() and found.wants_data(member.name, member.size):
+                    handle = archive.extractfile(member)
+                    if handle:
+                        found.add(member.name, handle.read())
+    except (tarfile.TarError, zlib.error, OSError, EOFError, ValueError) as exc:
+        raise ArchiveError(f"unreadable archive: {exc}") from exc
+    return found.files
+
+
+def wheel_package(files: dict[str, bytes | None]) -> Package:
+    installed = {
+        re.sub(r"^[^/]+\.data/(purelib|platlib)/", "", path): content
+        for path, content in files.items()
+        if path.endswith(SOURCE + COMPILED)
+    }
+    return Package({p: c for p, c in installed.items() if ".data/" not in p})
+
+
+def read_wheel(data: bytes) -> Package:
+    return wheel_package(_read_zip(data))
+
+
+def read_sdist(data: bytes, filename: str) -> Package:
+    raw = _read_zip(data) if filename.endswith(".zip") else _read_tar(data)
+    # Drop the "name-version/" directory and a source root such as "src/".
+    inner = {p.split("/", 1)[1]: content for p, content in raw.items() if "/" in p}
+    roots = [r for r in ("src/", "lib/", "python/") if f"{r}__init__.py" not in inner]
+    files = {}
+    for path, content in inner.items():
+        root = next((r for r in roots if path.startswith(r)), "")
+        files[path[len(root) :]] = content
+    files.pop("setup.py", None)
+    return Package(files, complete=False)

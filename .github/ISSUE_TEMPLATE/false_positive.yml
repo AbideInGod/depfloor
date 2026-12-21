@@ -1,0 +1,23 @@
+name: False positive
+description: depfloor reported a symbol that exists, or a use that is properly guarded
+labels: [false-positive]
+body:
+  - type: textarea
+    attributes:
+      label: Output
+      description: The finding, copied from depfloor's output
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Code
+      description: The import and the line that uses it, including any version check around it
+      render: python
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: depfloor version
+    validations:
+      required: true

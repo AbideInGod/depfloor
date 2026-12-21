@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "depfloor"
+version = "0.1.0"
+description = "Statically check that your Python code works with the oldest dependency versions you claim to support"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = ["packaging>=22"]
+keywords = ["dependencies", "lower-bounds", "compatibility", "static-analysis", "packaging"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development :: Quality Assurance",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/AbideInGod/depfloor"
+Issues = "https://github.com/AbideInGod/depfloor/issues"
+Changelog = "https://github.com/AbideInGod/depfloor/blob/main/CHANGELOG.md"
+
+[project.scripts]
+depfloor = "depfloor.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.9", "mypy>=1.14"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "README.md", "LICENSE", "CHANGELOG.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "S"]
+ignore = ["S310"] # URL schemes are validated in index.py
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
+"benchmarks/*" = ["S", "SIM905"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
