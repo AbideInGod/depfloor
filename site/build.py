@@ -208,6 +208,9 @@ GUIDE: list[tuple[str, str, str, list[str]]] = [
     ("dart", "Dart and Flutter", "Check what you use from pub.dev packages.", ["dart"]),
     ("go-java-csharp", "Go, Java and C#",
      "Check whether the newest release still has what you use.", ["upgrades"]),
+    ("more-languages", "Swift, C, C++, R and others",
+     "Scala, Clojure, Elixir, Erlang, Julia, Lua and Bash, too: what is read and checked.",
+     ["more"]),
     ("github-action", "GitHub Action", "Show findings on pull requests.",
      ["configuration/Set up GitHub Actions", "configuration/Show a badge"]),
     ("pre-commit", "pre-commit", "Run depfloor before each commit.",
@@ -585,7 +588,8 @@ your range allows, gets an import error.</p>
 imports or runs your project or its dependencies. A clean result
 <a href="guide/accuracy/">is not a guarantee</a>.</p></div></div></div>
 <div class="band"><h2>Languages and guide</h2>
-<p>Python, JavaScript, TypeScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin and C#. The
+<p>Python, JavaScript, TypeScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin, C#,
+Swift, C, C++, Scala, Clojure, Elixir, Erlang, R, Julia, Lua and Bash. The
 playground has Python, JavaScript, TypeScript, Go and C#; the others work on your computer.</p>
 <ul class="links">{guide_links}</ul></div>
 <div class="band"><h2>In which version was it added?</h2>
@@ -595,7 +599,7 @@ playground has Python, JavaScript, TypeScript, Go and C#; the others work on you
         "",
         "depfloor: check your code against the oldest dependency versions it allows",
         "Find the APIs that your dependency versions lack, in Python, JavaScript, TypeScript,"
-        " PHP, Ruby, Rust, Dart, Go, Java, Kotlin and C#."
+        " PHP, Ruby, Rust, Go, Java, C#, Swift, C++, R and others."
         " Try it in the browser, without installing anything.",
         body,
         policy=PLAYGROUND,

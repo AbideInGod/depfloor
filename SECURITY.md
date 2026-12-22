@@ -26,6 +26,10 @@ that makes depfloor
 | Go | the hash in Go's checksum database, sum.golang.org, and the one in the project's `go.sum` if it has that version |
 | Maven | the `.sha256`, else `.sha1`, else `.sha512` file next to the jar or pom |
 | NuGet | the `packageHash` in the catalog |
+| Hex | the sha256 in the registry |
+| Julia's General registry | the tree hash of git in the registry, over all files |
+| GitHub, for Swift, C and C++ | nothing: the archive is asked for by the commit of the tag, but GitHub makes it |
+| CRAN, LuaRocks and Clojars | nothing that is independent of the file; for Clojars, as for Maven |
 
 If a hash does not match, or cannot be fetched, the file is not used and the check fails.
 Files are verified when they are downloaded. The cache keeps them with a hash, to notice

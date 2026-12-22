@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0 (2026-12-22)
+
+- Checks eleven more languages: Swift, C, C++, Scala, Clojure, Elixir, Erlang, R, Julia, Lua and
+  Bash. The README says what it reads and checks in each.
+- `depfloor.toml` has the settings `ignore`, `source` and `exclude` for these languages.
+- `depfloor init --updates` also sets up Dependabot for Elixir, Swift and Julia.
+
 ## 0.9.0 (2026-12-22)
 
 - `depfloor diff PACKAGE OLD NEW` lists everything that a Python, npm, Rust or Java package

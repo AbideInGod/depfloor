@@ -1,11 +1,11 @@
 <h1 align="center">depfloor</h1>
 
-<p align="center"><strong>Find the APIs that your dependency versions don't support, in eleven languages.</strong></p>
+<p align="center"><strong>Find the APIs that your dependency versions don't support, in 22 languages.</strong></p>
 
 <p align="center"><img src="https://raw.githubusercontent.com/AbideInGod/depfloor/main/docs/demo.gif" alt="A terminal: depfloor finds two APIs that are newer than the declared versions, and uvx depfloor --fix raises them" width="820"></p>
 
 <p align="center">
-  <code>Python</code> &nbsp; <code>JavaScript</code> &nbsp; <code>TypeScript</code> &nbsp; <code>PHP</code> &nbsp; <code>Rust</code> &nbsp; <code>Go</code> &nbsp; <code>Java</code> &nbsp; <code>C#</code> &nbsp; <code>Kotlin</code> &nbsp; <code>Ruby</code> &nbsp; <code>Dart</code> &nbsp; <code>Static analysis</code> &nbsp; <code>MIT</code>
+  <code>Python</code> &nbsp; <code>JavaScript</code> &nbsp; <code>TypeScript</code> &nbsp; <code>PHP</code> &nbsp; <code>Rust</code> &nbsp; <code>Go</code> &nbsp; <code>Java</code> &nbsp; <code>C#</code> &nbsp; <code>Kotlin</code> &nbsp; <code>Ruby</code> &nbsp; <code>Dart</code> &nbsp; <code>Swift</code> &nbsp; <code>C</code> &nbsp; <code>C++</code> &nbsp; <code>Scala</code> &nbsp; <code>Clojure</code> &nbsp; <code>Elixir</code> &nbsp; <code>Erlang</code> &nbsp; <code>R</code> &nbsp; <code>Julia</code> &nbsp; <code>Lua</code> &nbsp; <code>Bash</code> &nbsp; <code>Static analysis</code> &nbsp; <code>MIT</code>
 </p>
 
 <p align="center">
@@ -21,6 +21,7 @@
   <a href="#rust">Rust</a> &middot;
   <a href="#dart">Dart</a> &middot;
   <a href="#upgrades">Go, Java and C#</a> &middot;
+  <a href="#more">Swift, C++, R and others</a> &middot;
   <a href="#ai">Coding agents</a> &middot;
   <a href="#configuration">Configuration</a> &middot;
   <a href="#accuracy">Accuracy</a> &middot;
@@ -49,9 +50,13 @@ uvx depfloor depfloor/examples/dart
 uvx depfloor depfloor/examples/go
 uvx depfloor depfloor/examples/java
 uvx depfloor depfloor/examples/csharp
+uvx depfloor depfloor/examples/swift
+uvx depfloor depfloor/examples/cpp
 </code></pre>
-<p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin or C#.</p>
-<p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, <code>composer.json</code>, <code>Cargo.toml</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, or a <code>.csproj</code> file.</p>
+<p>The directory <code>examples</code> has one for each language.</p>
+<p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin, C#, Swift, C, C++, Scala, Clojure, Elixir, Erlang, R, Julia, Lua or Bash.</p>
+<p>No Python and no uv? <a href="https://github.com/AbideInGod/depfloor/releases/latest">Each release</a> has programs for Windows and Linux that need neither. Download the one for your system, and run it in your project's directory. <code>SHA256SUMS</code> has their checksums.</p>
+<p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, <code>composer.json</code>, <code>Cargo.toml</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, a <code>.csproj</code> file, or one of the files <a href="#more">listed below</a>.</p>
 <a name="example"></a><h2>Example</h2>
 <p>Litestar 2.25.0 declared <code>anyio&gt;=3</code> but imported <code>anyio.Path</code>. Tests on the latest AnyIO can pass while users on 3.0.0 get an import error. Here is one of the 32 findings from that scan.</p>
 <pre><code class="language-text">anyio.Path does not exist in anyio 3.0.0, which `&gt;=3` allows; added in 3.3.0
@@ -216,6 +221,38 @@ uvx depfloor@latest test --python 3.10 --python 3.14 --at django==4.2 -- pytest 
 <p>It does not check methods of objects such as <code>x.method()</code>, signatures, or private packages. It does not read Go tests and dot imports, or profiles of Maven. <code>--fix</code> and <code>--between</code> do not apply.</p>
 <p>In Kotlin code, depfloor checks the classes that a file imports, and the static members of those written in Java. It does not check imported functions and properties, or members of Kotlin classes.</p>
 <p>Downloads are compared with the hashes that Go's checksum database, Maven Central and NuGet publish; <a href="https://github.com/AbideInGod/depfloor/blob/main/SECURITY.md">SECURITY.md</a> says what happens with other registries.</p>
+<a name="more"></a><h2>Swift, C, C++, Scala, Clojure, Elixir, Erlang, R, Julia, Lua and Bash</h2>
+<p>These work the same way: run depfloor in the directory of the project.</p>
+<table>
+<thead>
+<tr><th>Language</th><th>Reads</th><th>Packages from</th><th>Checks</th></tr>
+</thead>
+<tbody>
+<tr><td>Swift</td><td><code>Package.swift</code></td><td>GitHub</td><td>imported modules, types, and static members such as <code>Type.name</code></td></tr>
+<tr><td>C and C++</td><td><code>conanfile.txt</code>, <code>conanfile.py</code>, <code>vcpkg.json</code>, <code>CMakeLists.txt</code></td><td>GitHub, for about 75 well-known libraries, and those that <code>FetchContent</code> gets from there</td><td>included headers, names that begin with the name of the library, such as <code>curl_easy_init</code>, and names in its namespace</td></tr>
+<tr><td>Scala</td><td><code>build.sbt</code>, <code>project/*.scala</code></td><td>Maven Central</td><td>imported classes, traits and objects</td></tr>
+<tr><td>Clojure</td><td><code>deps.edn</code>, <code>project.clj</code></td><td>Clojars, Maven Central</td><td>names in required namespaces</td></tr>
+<tr><td>Elixir</td><td><code>mix.exs</code></td><td>Hex</td><td>modules, functions, macros and types</td></tr>
+<tr><td>Erlang</td><td><code>rebar.config</code></td><td>Hex</td><td>modules and exported functions</td></tr>
+<tr><td>R</td><td><code>DESCRIPTION</code>, <code>NAMESPACE</code></td><td>CRAN</td><td><code>package::name</code> and <code>importFrom</code></td></tr>
+<tr><td>Julia</td><td><code>Project.toml</code></td><td>the General registry</td><td>names from <code>using</code> and <code>import</code>, and <code>Package.name</code></td></tr>
+<tr><td>Lua</td><td><code>*.rockspec</code></td><td>LuaRocks</td><td>modules, and the fields of what <code>require</code> returns</td></tr>
+<tr><td>Bash</td><td><code>*.sh</code>, <code>*.bash</code>, scripts that begin with <code>#!</code></td><td></td><td>features that are newer than the Bash a script may get</td></tr>
+</tbody>
+</table>
+<p>For example, <code>examples/cpp</code> declares <code>fmt/[&gt;=9 &lt;11]</code> in its <code>conanfile.txt</code>:</p>
+<pre><code class="language-text">fmt::println does not exist in fmt 9.0.0, which `&gt;=9 &lt;11` allows; added in 10.0.0
+    src/example.cpp:9:9
+</code></pre>
+<p>depfloor reads these languages as text and does not compile anything. It only calls a name missing if the release does not even mention it where it would have to be, and is unsure in other cases. It does not check methods of objects, the number of arguments, or whether a name is public. Some limits of single languages:</p>
+<ul>
+<li><strong>C and C++:</strong> many projects do not say which version of a library they need. Without a version, there is nothing to compare, and depfloor says so. It compares source code, so it does not know which parts of a library your build leaves out. It is unsure if a library has code of its own in git submodules, which downloads from GitHub do not include. A version in <code>vcpkg.json</code> or <code>find_package</code> is taken to allow later ones of the same major version.</li>
+<li><strong>Scala and Clojure:</strong> like in Java, each dependency has one version, so depfloor checks upgrades. In Scala, it does not check functions, or members of objects.</li>
+<li><strong>Lua:</strong> mods for games such as Roblox or World of Warcraft have no packages from LuaRocks, so there is nothing to compare for them.</li>
+<li><strong>Bash:</strong> macOS still comes with Bash 3.2, so that is what a script may get if it says nothing else. If yours needs a newer one, say so in a comment, <code># depfloor: bash &gt;= 4.4</code>, and depfloor holds the script to that. Scripts for <code>sh</code> and other shells are skipped. Where other projects are, scripts are only checked with <code>--language shell</code>.</li>
+<li><strong>R:</strong> with <code>import(package)</code>, depfloor cannot see which names come from that package, and says so. It checks <code>package::name</code> and <code>importFrom</code>.</li>
+</ul>
+<p>To leave out a line, add <code>depfloor: ignore</code> in a comment. The settings <code>ignore</code>, <code>source</code> and <code>exclude</code> are lists in a file <code>depfloor.toml</code> next to the manifest. <code>--fix</code> does not change these manifests yet.</p>
 <details>
 <summary>And LOLCODE, Whitespace, INTERCAL and Piet</summary>
 <p>CAN HAS CHECK? depfloor tells you if a program uses something that is newer than the version it says <code>HAI</code> to.</p>
@@ -256,10 +293,10 @@ guard the use, or raise the bound with `uvx depfloor@latest --fix`. Exit code 2 
 <p>Add <code>--tests</code> to run your tests with the oldest and newest versions, <code>--diff</code> to compare your library with its last release, and <code>--updates</code> to get pull requests with new versions from GitHub's Dependabot. It never overwrites a file.</p>
 <p>Or add these steps to a workflow of your own:</p>
 <pre><code class="language-yaml">- uses: actions/checkout@v7
-- uses: AbideInGod/depfloor@v0.9.0
+- uses: AbideInGod/depfloor@v0.10.0
 </code></pre>
 <p>If the project is in another directory, or has several languages, say so:</p>
-<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.9.0
+<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.10.0
   with:
     path: web
     language: javascript
@@ -277,7 +314,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: AbideInGod/depfloor@v0.9.0
+      - uses: AbideInGod/depfloor@v0.10.0
         with:
           fix: true
 </code></pre>
@@ -293,7 +330,7 @@ uvx depfloor --baseline depfloor-baseline.json
 <summary><strong>Set up pre-commit</strong></summary>
 <p>Add this entry under <code>repos:</code> in <code>.pre-commit-config.yaml</code> to run depfloor with <a href="https://pre-commit.com">pre-commit</a>.</p>
 <pre><code class="language-yaml">- repo: https://github.com/AbideInGod/depfloor
-  rev: v0.9.0
+  rev: v0.10.0
   hooks:
     - id: depfloor
 </code></pre>
@@ -320,7 +357,7 @@ uvx depfloor --baseline depfloor-baseline.json
 </tr>
 <tr>
 <td><code>--language NAME</code></td>
-<td>Check <code>python</code>, <code>javascript</code>, <code>php</code>, <code>rust</code>, <code>go</code>, <code>java</code>, <code>csharp</code>, <code>lolcode</code>, <code>whitespace</code>, <code>intercal</code> or <code>piet</code>, if a directory has more than one.</td>
+<td>Check <code>python</code>, <code>javascript</code>, <code>php</code>, <code>rust</code>, <code>go</code>, <code>java</code>, <code>csharp</code>, <code>ruby</code>, <code>dart</code>, <code>swift</code>, <code>cpp</code> (also for C), <code>scala</code>, <code>clojure</code>, <code>elixir</code>, <code>erlang</code>, <code>r</code>, <code>julia</code>, <code>lua</code>, <code>shell</code>, <code>lolcode</code>, <code>whitespace</code>, <code>intercal</code> or <code>piet</code>, if a directory has more than one.</td>
 </tr>
 <tr>
 <td><code>--guards</code></td>

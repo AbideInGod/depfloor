@@ -24,7 +24,8 @@ INSTRUCTIONS = (
 )
 LANGUAGE = {
     "type": "string",
-    "description": "Such as python, javascript, rust, php, ruby, dart, go, java or csharp. "
+    "description": "Such as python, javascript, rust, php, ruby, dart, go, java, csharp, swift, "
+    "elixir, erlang, scala, clojure, julia, r, lua or cpp (also for C). "
     "Only needed if it is not clear.",
 }
 PATH = {"type": "string", "description": "Absolute path of the project's directory"}

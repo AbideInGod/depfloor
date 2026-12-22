@@ -7,10 +7,10 @@ import io
 import json
 import sys
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from . import __version__, intercal, lolcode, piet, report, whitespace
+from . import __version__, intercal, lolcode, piet, report, shell, whitespace
 from . import diff as compare_versions
 from .baseline import hide_known
 from .baseline import load as load_baseline
@@ -52,6 +52,8 @@ from .rust import check as rust_check
 from .rust import project as rust_project
 from .rust.registry import DEFAULT_REGISTRY as DEFAULT_CRATES
 from .rust.registry import CrateRegistry
+from .text import languages as text_languages
+from .text.engine import CONFIG
 from .upgrade import Upgrade, read_lock
 
 EPILOG = """\
@@ -82,7 +84,12 @@ class NoSourcesError(ProjectError):
     pass
 
 
-PACKAGED = ("python", "javascript", "rust", "php", "go", "java", "csharp", "ruby", "dart")
+TEXT = text_languages.LANGUAGES
+PACKAGED = (
+    *("python", "javascript", "rust", "php", "go", "java", "csharp", "ruby", "dart"),
+    *TEXT,
+)
+PROGRAMS_ONLY = ("shell", "lolcode", "whitespace", "intercal", "piet")
 JAVA = ("pom.xml", "build.gradle", "build.gradle.kts")
 
 
@@ -100,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["text", "json", "github"], default="text")
     parser.add_argument(
         "--language",
-        choices=["auto", *PACKAGED, "lolcode", "whitespace", "intercal", "piet"],
+        choices=["auto", *PACKAGED, *PROGRAMS_ONLY],
         default="auto",
         help="what to check if the directory has several kinds of projects (default: the first)",
     )
@@ -482,11 +489,14 @@ def _language(root: Path) -> str:
         return "ruby"
     if any(root.glob("*.sln")) or any(root.glob("*.slnx")):
         return "csharp"
+    if found := text_languages.languages_of(root):
+        return found[0]
     return _esoteric(root) or "python"
 
 
 # Languages whose programs are checked one by one.
 PROGRAMS = {
+    **dict.fromkeys(shell.SUFFIXES, "shell"),
     **dict.fromkeys((".lol", ".lols"), "lolcode"),
     ".ws": "whitespace",
     **dict.fromkeys(intercal.SUFFIXES, "intercal"),
@@ -494,7 +504,8 @@ PROGRAMS = {
 }
 MANIFESTS = (
     *("pyproject.toml", "setup.py", "setup.cfg", "package.json", "composer.json", "Cargo.toml"),
-    *("go.mod", *JAVA, "Gemfile", "pubspec.yaml"),
+    *("go.mod", *JAVA, "Gemfile", "pubspec.yaml", "Package.swift", "mix.exs", "rebar.config"),
+    *("build.sbt", "deps.edn", "project.clj", "Project.toml"),
 )
 
 
@@ -521,7 +532,8 @@ def _languages(root: Path) -> list[str]:
         found.append("csharp")
     if ruby_project.is_project(root):
         found.append("ruby")
-    return found
+    others = text_languages.languages_of(root)
+    return found + [o for o in others if o != "cpp" or not found]
 
 
 # Projects in these are copies, or made to be broken.
@@ -567,31 +579,46 @@ def _esoteric(root: Path) -> str | None:
         return "lolcode"
     if any(root.glob("*.ws")):
         return "whitespace"
-    return "intercal" if any(map(intercal.looks_right, root.glob("*.*i"))) else None
+    if any(map(intercal.looks_right, root.glob("*.*i"))):
+        return "intercal"
+    has_scripts = any(any(root.glob(f"*{s}")) for s in shell.SUFFIXES)
+    # Next to other projects, they are only tools.
+    return "shell" if has_scripts and not _near(root, _has_packages) else None
 
 
-def _has_project(root: Path) -> bool:
+def _near(root: Path, is_project: Callable[[Path], bool]) -> list[str]:
+    try:
+        folders = sorted(f for f in root.iterdir() if f.is_dir() and f.name[0] not in "._")
+    except OSError:
+        return []
+    return [f.name for f in folders[:1000] if f.name != "node_modules" and is_project(f)]
+
+
+def _has_packages(root: Path) -> bool:
     if any((root / name).is_file() for name in MANIFESTS):
         return True
     return any(any(root.glob(p)) for p in ("*.csproj", "*.sln", "*.slnx", "*.gemspec")) or bool(
-        _esoteric(root)
+        text_languages.languages_of(root)
     )
+
+
+def _has_project(root: Path) -> bool:
+    return _has_packages(root) or bool(_esoteric(root))
 
 
 def _require_project(root: Path) -> None:
     """Say what is missing, and which directories have it."""
     if not root.is_dir() or _has_project(root):
         return
-    try:
-        folders = sorted(f for f in root.iterdir() if f.is_dir() and f.name[0] not in "._")
-        near = [f.name for f in folders[:1000] if f.name != "node_modules" and _has_project(f)]
-    except OSError:
-        near = []
+    near = _near(root, _has_project)
     if near:
         more = " and others" if len(near) > 5 else ""
         hint = f"check one of its directories instead: {', '.join(near[:5])}{more}"
     else:
-        hint = f"looked for {', '.join(MANIFESTS)}, *.gemspec and *.csproj"
+        hint = (
+            f"looked for {', '.join(MANIFESTS)}, *.gemspec, *.csproj, "
+            "*.rockspec, DESCRIPTION, conanfile.txt, vcpkg.json and CMakeLists.txt"
+        )
     raise ProjectError(f"no project found in {root}; {hint}")
 
 
@@ -599,17 +626,27 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
     locate = not args.no_locate
     upgrade = None
     if args.command == "upgrade":
-        if language in ("lolcode", "whitespace", "intercal", "piet"):
+        if language in PROGRAMS_ONLY:
             raise ProjectError(f"{language} programs have no dependencies to upgrade")
         upgrade = Upgrade.parse(args.packages)
         upgrade.lock, upgrade.locked = read_lock(root, language)
     if language == "lolcode":
         return lolcode.check(root)
-    if language in ("whitespace", "intercal", "piet"):
+    if language in PROGRAMS_ONLY:
         if args.between or args.fix:
             raise ProjectError(f"--between and --fix do not apply to {language}")
-        checks = {"whitespace": whitespace, "intercal": intercal, "piet": piet}
+        checks = {"whitespace": whitespace, "intercal": intercal, "piet": piet, "shell": shell}
         return checks[language].check(root)  # type: ignore[no-any-return]
+    if language in TEXT:
+        kind = TEXT[language]
+        if not kind.has_ranges:
+            _refuse_ranges(args)
+        elif args.fix:
+            raise ProjectError(f"--fix cannot change the files of {language} projects yet")
+        other = kind.load(root)
+        if not other.sources:
+            raise NoSourcesError(f"{kind.missing}; set source in {CONFIG}")
+        return text_languages.check(kind, other, args.index_url, locate, args.between, upgrade)
     if language == "javascript":
         js_project = javascript_project.load_project(root)
         if not js_project.sources:

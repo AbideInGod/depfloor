@@ -1,5 +1,5 @@
 name: depfloor
-description: Find APIs that your dependency versions lack, in Python, JavaScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin and C#
+description: Find APIs that your dependency versions lack, in Python, JavaScript, PHP, Ruby, Rust, Go, Java, C#, Swift, C++, R and more
 branding:
   icon: layers
   color: blue

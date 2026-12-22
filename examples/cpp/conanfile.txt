@@ -1,0 +1,6 @@
+[requires]
+fmt/[>=9 <11]
+libcurl/[>=7.80 <8]
+
+[generators]
+CMakeDeps

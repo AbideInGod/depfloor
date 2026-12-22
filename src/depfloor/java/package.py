@@ -147,6 +147,18 @@ class JavaPackage:
                     pending += [item.parent, *item.interfaces]
         return found
 
+    def files_in(self, folder: str) -> list[tuple[str, bytes | None]]:
+        """The names, without the folder, and the content of the class files there."""
+        return [
+            (name.rpartition("/")[2], data)
+            for name, versions in self._files.items()
+            if name.rpartition("/")[0] == folder
+            for data in versions
+        ]
+
+    def files(self) -> list[tuple[str, bytes | None]]:
+        return [(name, data) for name, versions in self._files.items() for data in versions]
+
     def _is_kotlin(self, name: str) -> bool:
         return any(
             data is None or b"Lkotlin/Metadata;" in data

@@ -1,0 +1,5 @@
+Package: example
+Title: An Example for Depfloor
+Version: 0.1.0
+Imports:
+    dplyr (>= 1.0.0)

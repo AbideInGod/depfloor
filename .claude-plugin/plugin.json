@@ -1,6 +1,6 @@
 {
   "name": "depfloor",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Check which APIs your dependency versions really have, before you use or upgrade them",
   "author": {
     "name": "AbideInGod",
@@ -13,7 +13,7 @@
   "mcpServers": {
     "depfloor": {
       "command": "uvx",
-      "args": ["depfloor@0.9.0", "mcp"]
+      "args": ["depfloor@0.10.0", "mcp"]
     }
   }
 }

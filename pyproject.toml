@@ -4,25 +4,31 @@ build-backend = "hatchling.build"
 
 [project]
 name = "depfloor"
-version = "0.9.0"
-description = "Statically check that your Python, JavaScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin or C# code works with the dependency versions that it can get"
+version = "0.10.0"
+description = "Statically check that your code works with the dependency versions that it can get, in Python, JavaScript, PHP, Ruby, Rust, Go, Java, C#, Swift, C++, R and more"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = ["packaging>=22"]
-keywords = ["dependencies", "lower-bounds", "compatibility", "static-analysis", "packaging", "npm", "composer", "php", "cargo", "golang", "maven", "nuget", "rubygems", "dart", "flutter", "kotlin", "semver"]
+keywords = ["dependencies", "lower-bounds", "compatibility", "static-analysis", "packaging", "npm", "composer", "php", "cargo", "golang", "maven", "nuget", "rubygems", "dart", "flutter", "kotlin", "swift", "cpp", "conan", "scala", "clojure", "elixir", "erlang", "r", "julia", "lua", "bash", "semver"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
+  "Programming Language :: C",
   "Programming Language :: C#",
+  "Programming Language :: C++",
+  "Programming Language :: Erlang",
   "Programming Language :: Go",
   "Programming Language :: Java",
   "Programming Language :: JavaScript",
   "Programming Language :: PHP",
   "Programming Language :: Python :: 3",
+  "Programming Language :: R",
+  "Programming Language :: Ruby",
   "Programming Language :: Rust",
+  "Programming Language :: Unix Shell",
   "Topic :: Software Development :: Quality Assurance",
   "Typing :: Typed",
 ]
@@ -57,6 +63,7 @@ ignore = ["S310"] # URL schemes are validated in index.py
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S"]
 "benchmarks/*" = ["S", "SIM905"]
+"src/depfloor/text/{*_names,headers}.py" = ["SIM905"]
 
 [tool.mypy]
 strict = true

@@ -65,6 +65,7 @@ TESTS = """
 ECOSYSTEMS = {
     "python": "pip", "javascript": "npm", "php": "composer", "rust": "cargo", "go": "gomod",
     "java": "maven", "csharp": "nuget", "ruby": "bundler", "dart": "pub",
+    "elixir": "mix", "swift": "swift", "julia": "julia",
 }  # fmt: skip
 UPDATE = """\
   - package-ecosystem: {ecosystem}
@@ -157,7 +158,9 @@ def _dependabot(root: Path, projects: list[tuple[str, str]]) -> str:
     text = "# Written by `depfloor init`.\nversion: 2\nupdates:\n"
     entries = []
     for folder, language in projects:
-        ecosystem = ECOSYSTEMS[language]
+        ecosystem = ECOSYSTEMS.get(language, "")
+        if not ecosystem:
+            continue  # Dependabot does not know it.
         if ecosystem == "pip" and (root / folder / "uv.lock").is_file():
             ecosystem = "uv"
         if ecosystem == "maven" and not (root / folder / "pom.xml").is_file():
