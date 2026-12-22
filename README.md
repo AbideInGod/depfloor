@@ -92,7 +92,7 @@ httpx.get(proxies=) no longer exists in httpx 0.29.0; you use 0.24.0; removed in
 httpx 0.24.0 -&gt; 0.29.0: 1 problem
 </code></pre>
 <p>If something else does the same, depfloor names it: "use networkx.to_numpy_array instead". It gets that from the package itself, or says that it is only a guess. Add <code>--notes</code> to also see what the release notes say about it.</p>
-<p>Name several packages, or none to check them all. <code>react@19</code> means the newest 19.x. It reads <code>uv.lock</code>, <code>poetry.lock</code>, <code>pdm.lock</code>, <code>Pipfile.lock</code>, <code>pixi.lock</code>, <code>conda-lock.yml</code>, <code>package-lock.json</code>, <code>composer.lock</code>, <code>Cargo.lock</code> and others. Go modules only get upgrades with the same import path. It does not find changed behavior, so still run your tests.</p>
+<p>Name several packages, or none to check them all. <code>react@19</code> means the newest 19.x. It reads <code>uv.lock</code>, <code>poetry.lock</code>, <code>pdm.lock</code>, <code>Pipfile.lock</code>, <code>pixi.lock</code>, <code>conda-lock.yml</code>, <code>package-lock.json</code>, <code>yarn.lock</code>, <code>pnpm-lock.yaml</code>, <code>bun.lock</code>, <code>composer.lock</code>, <code>Cargo.lock</code> and others. Go modules only get upgrades with the same import path. It does not find changed behavior, so still run your tests.</p>
 <p><code>depfloor when</code> tells you in which release something was added or removed, for Python, npm, Rust and PHP packages:</p>
 <pre><code class="language-text">$ uvx depfloor@latest when httpx "httpx.get(proxy)"
 httpx.get(proxy=) was added in 0.26.0 (0.25.2 does not have it); httpx 0.29.0 has it [PyPI]
@@ -136,7 +136,7 @@ httpx 0.22.0 has 1 known security hole:
 line 1: react.useStat does not exist in react 19.3.1, nor in any other release that was looked at, so it may be made up; did you mean react.useState?
 line 3: npm has no package react-super-magic-hooks-xyz, so it may be made up
 </code></pre>
-<p>It also warns about packages that are only a few weeks old, as attackers register names that AI models make up. Use <code>-</code> to pipe code in, and <code>--path</code> to look at the versions that a project uses. <a href="#ai">AI assistants</a> can call it before they show you the code.</p>
+<p>In Python, the package of a module can have any name. So if PyPI has none that fits, depfloor says that it does not know the module, and exits with 2. It also warns about packages that are only a few weeks old, as attackers register names that AI models make up. Use <code>-</code> to pipe code in, and <code>--path</code> to look at the versions that a project uses. <a href="#ai">AI assistants</a> can call it before they show you the code.</p>
 <a name="views"></a><h2>More ways to see the results</h2>
 <ul>
 <li><code>depfloor watch</code> checks again whenever you change a file, and once an hour for new releases.</li>
@@ -153,6 +153,7 @@ line 3: npm has no package react-super-magic-hooks-xyz, so it may be made up
 <pre><code class="language-text">warning: urllib3 is imported, but not in the list of dependencies
     httpie/client.py:12:8
 </code></pre>
+<p>In Python, a name that is in none of the allowed versions is a warning, too, such as one that was removed long ago.</p>
 <p>Warnings do not make the check fail, unless you add <code>--strict</code>.</p>
 <a name="diff"></a><h2>Compare two versions of a package</h2>
 <p><code>depfloor diff</code> lists what a Python, npm, Rust or Java package removed, changed and added between two versions:</p>

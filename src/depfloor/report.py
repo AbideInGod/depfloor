@@ -101,8 +101,10 @@ def _said(finding: Finding) -> list[str]:
 def sarif_of(parts: list[web.Part], root: Path, name: str) -> str:
     def warned(result: Result) -> list[tuple[str, str, str, list[Usage]]]:
         kinds = ["deprecated"] * len(result.deprecated) + ["unlisted"] * len(result.unlisted)
+        kinds += ["absent"] * len(result.absent)
         names = [f"{d.package} {d.symbol}" for d in result.deprecated]
         names += [u.name for u in result.unlisted]
+        names += [f"{a.package} {a.symbol}" for a in result.absent]
         texts = _warned(result)
         return [(k, n, printable(t), u) for k, n, (t, u) in zip(kinds, names, texts, strict=True)]
 
@@ -147,6 +149,10 @@ def _warned(result: Result) -> list[tuple[str, list[Usage]]]:
         if entry.via:
             text += f"; it is only there because {entry.via} needs it"
         found.append((text, entry.usages))
+    for absent in result.absent:
+        low, high = absent.versions
+        where = f"{absent.package} {low}" + (f", nor in {high}" if low != high else "")
+        found.append((f"{absent.symbol} does not exist in {where}", absent.usages))
     return found
 
 
@@ -202,7 +208,7 @@ def text(result: Result, root: Path, verbose: bool = False, guards: bool = False
     summary = "no problems found" if not count else f"{count} problem{'s' * (count != 1)} found"
     if result.known:
         summary = summary.replace("no problems", "no new problems") + f", {result.known} known"
-    warned = len(result.deprecated) + len(result.unlisted)
+    warned = len(result.deprecated) + len(result.unlisted) + len(result.absent)
     if warned:
         summary += f", {warned} warning{'s' * (warned != 1)}"
     checked = len(result.checked)
@@ -314,6 +320,10 @@ def as_dict(result: Result, root: Path) -> dict[str, Any]:
                 "usages": _places(d.usages, root),
             }
             for d in result.deprecated
+        ],
+        "absent": [
+            {"package": a.package, "symbol": str(a.symbol), "locations": _places(a.usages, root)}
+            for a in result.absent
         ],
         "unlisted": [
             {"name": u.name, "comes_with": u.via or None, "usages": _places(u.usages, root)}
@@ -774,6 +784,10 @@ def migration(found: Migration, root: Path, is_written: bool) -> str:
         lines.append(f"by hand {place}: {left.finding.symbol}: {left.reason}{_maybe(left)}")
         if left.finding.warned:
             lines += [f"    {line}" for line in _said(left.finding)]
+    if found.unsure:
+        shown = ", ".join(found.unsure[:5])
+        more = f" and {len(found.unsure) - 5} more" if len(found.unsure) > 5 else ""
+        lines.append(f"not sure whether these are still there, so look at them: {shown}{more}")
     count = len(found.files)
     files = f"{count} file{'s' * (count != 1)}"
     if not found.done:
@@ -805,6 +819,7 @@ def migration_as_json(found: Migration, root: Path, is_written: bool) -> str:
             {**entry(d.finding, d.usage), "instead": d.text, "works_before": d.works_before}
             for d in found.done
         ],
+        "unsure": found.unsure,
         "by_hand": [{**entry(e.finding, e.usage), "reason": e.reason} for e in found.left],
     }
     return json.dumps(content, indent=2)
@@ -854,7 +869,7 @@ def _around(usage: Usage) -> list[str]:
 
 
 def snippets(found: snippet.Report) -> str:
-    lines = []
+    lines = [f"line {p.line}: {p.text}" for p in found.unknown]
     for problem in found.problems:
         similar = f"; did you mean {problem.similar}?" if problem.similar else ""
         lines.append(f"line {problem.line}: {problem.text}{similar}")
@@ -869,6 +884,8 @@ def snippets(found: snippet.Report) -> str:
         lines.append(f"looked at {named}")
     count = len(found.problems)
     said = f"{count} problem{'s' * (count != 1)} found" if count else "no made-up names found"
+    if found.unknown and not count:
+        said = "not everything could be checked"
     if found.is_empty:
         said = "nothing to check: found no import of a package"
     lines.append(f"{said}; {found.names} name{'s' * (found.names != 1)} checked")
@@ -879,6 +896,7 @@ def snippets_as_json(found: snippet.Report) -> str:
     content = {
         "language": found.language,
         "problems": [{**asdict(p), "similar": p.similar or None} for p in found.problems],
+        "unknown_packages": [asdict(p) for p in found.unknown],
         "warnings": found.warnings,
         "unsure": found.unsure,
         "failed": [{"name": n, "reason": r} for n, r in found.failed],

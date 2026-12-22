@@ -116,15 +116,30 @@ def _is_safe(path: PurePosixPath) -> bool:
     return os.name != "nt" or not re.search(r'[\\:*?"<>|]', str(path))
 
 
-def _write(root: Path, base: str, target: Path) -> tuple[Path, list[str]]:
+def _folder(root: Path, base: str) -> Path:
+    """The directory of the project, as seen from the top of the repository."""
+    top = _run_git(_git(base), root, ["rev-parse", "--show-toplevel"], b"", base)
+    return root.resolve().relative_to(Path(top.decode().strip()).resolve())
+
+
+def _old_folder(root: Path, base: str, folder: Path) -> Path | None:
+    """Where the project was in ``base``, if it was moved since then."""
+    given = ["diff", "--no-ext-diff", "--name-status", "-z", "-M", "--diff-filter=R", base]
+    parts = _run_git(_git(base), root, given, b"", base).decode("utf-8", "replace").split("\0")
+    for old, new in zip(parts[1::3], parts[2::3], strict=False):
+        was = PurePosixPath(old)
+        if PurePosixPath(new).parent.parts == folder.parts and _is_wanted(was) and _is_safe(was):
+            return Path(*was.parent.parts)
+    return None
+
+
+def _write(root: Path, base: str, target: Path, folder: Path) -> tuple[Path, list[str]]:
     """Write the files of the project that may list dependencies as they were in ``base``.
 
     Also returns those that cannot be written.
     """
     left: list[str] = []
     git = _git(base)
-    top = _run_git(git, root, ["rev-parse", "--show-toplevel"], b"", base)
-    folder = root.resolve().relative_to(Path(top.decode().strip()).resolve())
     listed = _run_git(git, root, ["ls-tree", "-r", "-z", "-l", "--full-tree", base], b"", base)
     parts = folder.parts
     wanted: list[tuple[PurePosixPath, bytes, int]] = []
@@ -230,7 +245,13 @@ def prepare(root: Path, language: str, base: str, load: Callable[[Path], Any]) -
         now, others = _versions(root, language, load)
     direct = {canonical(name) for name in now}
     with tempfile.TemporaryDirectory(prefix="depfloor-") as temporary:
-        old, left = _write(root, commit, Path(temporary).resolve())
+        folder = _folder(root, base)
+        old, left = _write(root, commit, Path(temporary).resolve(), folder)
+        if not left and not any(p.is_file() for p in old.iterdir()):
+            moved = _old_folder(root, commit, folder)
+            if moved is not None:
+                review.notes.append(f"the project was in {moved.as_posix()} before")
+                old, left = _write(root, commit, Path(temporary).resolve(), moved)
         old_lock, old_locked = read_lock(old, language)
         if not is_readable and not (lock and old_lock):
             raise ProjectError(
@@ -250,6 +271,9 @@ def prepare(root: Path, language: str, base: str, load: Callable[[Path], Any]) -
     if lock and old_lock:
         review.before, review.after = dict(old_locked), locked
         now = dict(locked)
+    elif lock:
+        review.after = locked
+        review.notes.append(f"{base} has no lock file, so only what declares versions is compared")
     else:
         review.after = {name: v for name, v in now.items() if isinstance(v, list)}
         if old_lock:
@@ -297,3 +321,8 @@ def _is_same(before: list[str] | Pick, now: list[str] | Pick) -> bool:
     if isinstance(before, list) and isinstance(now, list):
         return set(before) == set(now)
     return before == now
+
+
+def declared(root: Path, language: str) -> dict[str, list[str] | Pick]:
+    """What picks the versions that a project allows."""
+    return _versions(root, language, load_js)[0] if language in WITH_RANGES else {}

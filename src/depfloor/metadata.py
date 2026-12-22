@@ -17,6 +17,10 @@ from . import environments
 from .files import read_inside, read_source
 from .setup_py import setup_arguments
 
+# Addresses, paths and files, which pip takes in requirements files.
+NOT_INDEXED = re.compile(
+    r"[\w+.-]+://|file:|\.{0,2}[/\\]|~|[A-Za-z]:[/\\]|\S+\.(?:whl|zip|tar\.gz|tar\.bz2|tgz)(?:\s*;|\s*$)"
+)
 HINT = "if they are in requirements files, list those in tool.depfloor.requirements"
 
 
@@ -269,13 +273,21 @@ def _requirements(root: Path, files: list[str], skipped: list[tuple[str, str]]) 
             if include := re.match(r"(?:-r|--requirement)[\s=]*(.+)", line):
                 included.append((path.parent, include[1]))
             elif re.match(r"-e|--editable", line):
-                skipped.append((line, "editable install"))
+                skipped.append((without_secrets(line), "editable install"))
             elif re.match(r"-c|--constraint", line):
                 skipped.append((line, "constraints are not read"))
+            elif NOT_INDEXED.match(line):
+                egg = re.search(r"#egg=([\w.-]+)", line)
+                skipped.append((egg[1] if egg else without_secrets(line), "not from an index"))
             elif not line.startswith("-"):
                 found.append(line)
         pending += reversed(included)
     return found
+
+
+def without_secrets(url: str) -> str:
+    """Addresses can have a password or token, which must not get into a report."""
+    return re.sub(r"(?<=//)[^/@\s]*@", "", url)
 
 
 def _requirement_lines(content: str) -> list[str]:

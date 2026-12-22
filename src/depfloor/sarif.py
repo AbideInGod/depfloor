@@ -21,6 +21,7 @@ RULES = {
     "gap": ("Missing in some allowed versions", "error"),
     "passing": ("Only in some allowed versions", "error"),
     "deprecated": ("Deprecated by its maker", "warning"),
+    "absent": ("In none of the allowed versions", "warning"),
     "unlisted": ("Imported, but not listed as a dependency", "warning"),
 }
 

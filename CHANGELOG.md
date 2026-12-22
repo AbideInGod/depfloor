@@ -20,6 +20,10 @@
   action sends it there with `security-tab: true`.
 - Reads Python projects that only have a `requirements.txt`, `Pipfile`, `environment.yml` or
   `pixi.toml`, the lock files of Pipenv, Pixi and Conda, and Jupyter notebooks.
+- Reads the versions in `yarn.lock`, `pnpm-lock.yaml` and `bun.lock`.
+- Warns about Python names that are in none of the allowed versions.
+- Lines with addresses and files in a `requirements.txt` are skipped, and no longer stop the check.
+- Fixed: names of React Native were called removed, as its files have types for Flow.
 - `depfloor init` has the options `--comment` and `--security-tab`.
 - AI assistants can use the new tools `check_code`, `find_safe_versions` and `check_security`.
 

@@ -15,7 +15,15 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from . import notebook
-from .metadata import ProjectError, local, read_metadata, read_pyproject, strings, table
+from .metadata import (
+    ProjectError,
+    local,
+    read_metadata,
+    read_pyproject,
+    strings,
+    table,
+    without_secrets,
+)
 
 PYTHON_MINORS = range(7, 31)
 MAX_REQUIREMENTS = 20_000
@@ -110,7 +118,7 @@ def load_dependencies(root: Path) -> tuple[list[Dependency], dict[str, str]]:
     for text in dict.fromkeys(t for group in (metadata.base, *metadata.extras) for t in group):
         requirement = Requirement(text)
         if requirement.url:
-            others[canonicalize_name(requirement.name)] = requirement.url
+            others[canonicalize_name(requirement.name)] = without_secrets(requirement.url)
     return found, others
 
 

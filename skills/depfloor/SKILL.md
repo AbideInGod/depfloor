@@ -39,7 +39,8 @@ uvx depfloor@latest snippet code.py --path . --format json   # or - to read what
 ```
 
 `problems` lists packages, functions and parameters that do not exist in the version in use, with
-what is `similar`. Correct the code. Never install a package only because code imports it: if
+what is `similar`. `unknown_packages` are Python modules that no known package has: made up, or
+from a package with another name. Correct the code, or look those up. Never install a package only because code imports it: if
 depfloor calls it made up or new, tell the user.
 
 ## Before an upgrade, or when you are not sure about an API

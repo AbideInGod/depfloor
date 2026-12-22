@@ -8,6 +8,7 @@ import json
 import sys
 import warnings
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -59,7 +60,7 @@ from .java.registry import DEFAULT_REGISTRY as DEFAULT_MAVEN
 from .java.registry import MavenRegistry
 from .javascript import check as javascript_check
 from .javascript import project as javascript_project
-from .javascript.project import is_inside
+from .javascript.project import WorkspaceError, is_inside
 from .javascript.registry import DEFAULT_REGISTRY, Registry
 from .metadata import ProjectError, read_pyproject, table
 from .php import check as php_check
@@ -570,6 +571,8 @@ def _safe(args: argparse.Namespace) -> int:
     print(show(result, answers, root))
     if any(a.version != a.newest for a in answers):
         return 1
+    if not result.checked and not result.unused:
+        return 2
     return 2 if result.is_incomplete else 0
 
 
@@ -601,6 +604,7 @@ def _migrate(args: argparse.Namespace) -> int:
         except UNPARSABLE:
             continue  # The check says so.
     found = migrate.plan(result, flags)
+    found.unsure = [name for _, name in result.unsure]
     if outside := [path for path in found.files if not is_inside(path, root)]:
         raise ProjectError(f"{outside[0].name} is outside of the project, so nothing is changed")
     if args.write:
@@ -611,6 +615,8 @@ def _migrate(args: argparse.Namespace) -> int:
         print(report.printable(f"failed {name}: {reason}"), file=sys.stderr)
     if found.left or (found.files and not args.write):
         return 1
+    if not result.checked and not result.unused:
+        return 2
     return 2 if result.is_incomplete else 0
 
 
@@ -656,9 +662,13 @@ def check_code(
     url: str | None = None,
 ) -> snippet.Report:
     """``versions`` are such as httpx@0.27.0, and win against those in the project's lock file."""
-    known: dict[str, str] = {}
+    known: snippet.Versions = {}
     if path:
-        known = {name: found[-1] for name, found in read_lock(path.resolve(), language)[1].items()}
+        root = path.resolve()
+        with suppress(ProjectError):  # The code can still be checked.
+            known.update(review.declared(root, language))
+        locked = read_lock(root, language)[1]
+        known.update({name: found[-1] for name, found in locked.items()})
     for name, version in Upgrade.parse(versions or []).targets.items():
         if version is None:
             raise ProjectError(f"which version of {name}? write {name}@VERSION")
@@ -1139,6 +1149,8 @@ def _changes(root: Path, language: str, base: str) -> Upgrade:
         if found.unclear:
             raise ProjectError("; ".join(f"{name}: {why}" for name, why in found.unclear))
         text = f"no dependency has another version than in {base}"
+        if found.new and not found.before:
+            text = f"every dependency is new since {base}, so there is nothing to compare"
         raise NothingChangedError(text, found.notes)
     return found
 
@@ -1256,7 +1268,7 @@ def _check_and_fix(root: Path, language: str, args: argparse.Namespace, base: Pa
 
 
 def _exit_code(result: Result, strict: bool = False) -> int:
-    if result.findings or (strict and (result.deprecated or result.unlisted)):
+    if result.findings or (strict and (result.deprecated or result.unlisted or result.absent)):
         return 1
     # Never let a run that checked nothing look like a pass.
     return 2 if result.is_incomplete else 0
@@ -1287,7 +1299,7 @@ def _run_all(root: Path, args: argparse.Namespace) -> int:
         title = f"{'this directory' if name == '.' else name} ({language})"
         try:
             result = _check_and_fix(folder, language, args, root)
-        except NoSourcesError:
+        except (NoSourcesError, WorkspaceError):
             without_sources += 1
             continue
         except NothingChangedError as exc:

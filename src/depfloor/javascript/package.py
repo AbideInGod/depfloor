@@ -229,6 +229,20 @@ class JsPackage:
         notes = found.notes.get(symbol.member, []) if found else []
         return notes[-1] if notes and None not in notes else None
 
+    def declares(self, name: str) -> State:
+        """Whether the declarations for TypeScript have the name anywhere, such as for a type.
+
+        If they take everything from another package, it may be there.
+        """
+        word = re.escape(name.encode())
+        pattern = re.compile(rb"(?<![\w$])" + word + rb"(?![\w$])")
+        others = re.compile(rb"export\s*\*\s*from\s*['\"][^.'\"]")
+        files = [d for p, d in self.files.items() if p.endswith(TYPES)]
+        if any(d and pattern.search(d) for d in files):
+            return State.EXISTS
+        is_open = any(d is None or others.search(d) for d in files)
+        return State.UNKNOWN if is_open else State.MISSING
+
     @property
     def is_open(self) -> bool:
         """Whether what the package itself exports was not read completely."""
@@ -667,6 +681,8 @@ def _read_exports(data: bytes) -> _File:
         elif depth == 0 and token.kind == "name" and token.text in ("import", "export"):
             after = tokens[index + 1].text if index + 1 < len(tokens) else ""
             before = tokens[index - 1].text if index else ""
+            if _is_only_type(tokens, index):
+                continue  # Flow has these in CommonJS files, too.
             if after not in ("(", ".", ":", "=", ",") and before not in (".", "?."):
                 file.is_module = True
                 if token.text == "export":
@@ -680,6 +696,14 @@ def _read_exports(data: bytes) -> _File:
         file.complete = found.complete
         file.annotated = found.annotated
     return file
+
+
+def _is_only_type(tokens: Tokens, index: int) -> bool:
+    """``import typeof X from``, ``import type { X } from`` or ``export type``."""
+    after = [t.text for t in tokens[index + 1 : index + 3]]
+    if len(after) < 2 or after[0] not in ("type", "typeof"):
+        return False
+    return after[1] not in ("from", ",", "=", ";")
 
 
 def _read_export(tokens: Tokens, index: int, file: _File) -> None:

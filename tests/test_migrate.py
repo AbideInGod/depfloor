@@ -164,3 +164,33 @@ def test_comments_in_an_import_are_kept(change):
     code = "from lib import (moved,  # noqa: F401\n    other,  # keep\n)\nmoved(1, 2)\nother()\n"
     after = change(code)
     assert after == code
+
+
+def test_a_run_that_checked_nothing_is_no_pass(tmp_path, change):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "a"\nversion = "0"\n')
+    (tmp_path / "x.py").write_text("")
+    assert cli.main(["migrate", "--path", str(tmp_path)]) == 2
+    assert cli.main(["safe", "--path", str(tmp_path)]) == 2
+
+
+def test_what_is_not_sure_is_listed(tmp_path, change, monkeypatch, capsys):
+    new = {"lib/__init__.py": "def __getattr__(name): return eval(name)\n"}
+    index = FakeIndex({"lib": {"1.0": {"lib/__init__.py": OLD}, "2.0": new}})
+    change("x = 1\n")
+    monkeypatch.setattr(cli, "Index", lambda url: index)
+    (tmp_path / "app.py").write_text("import lib\nlib.old(1)\n")
+    cli.main(["migrate", "--path", str(tmp_path)])
+    assert "not sure whether these are still there, so look at them: lib.old" in (
+        capsys.readouterr().out
+    )
+
+
+def test_what_the_version_in_use_does_not_have_yet(tmp_path, change, monkeypatch, capsys):
+    both = OLD + "def new(x): pass\n"
+    versions = {"1.0": OLD, "1.5": both, "2.0": NEW}
+    index = FakeIndex({"lib": {v: {"lib/__init__.py": code} for v, code in versions.items()}})
+    change("x = 1\n")
+    monkeypatch.setattr(cli, "Index", lambda url: index)
+    (tmp_path / "app.py").write_text("import lib\nlib.old(1)\n")
+    cli.main(["migrate", "--path", str(tmp_path)])
+    assert "works with both" not in capsys.readouterr().out

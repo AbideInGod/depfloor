@@ -64,6 +64,16 @@ class Deprecated:
 
 
 @dataclass
+class Absent:
+    """A name that is in neither the oldest nor the newest version that is allowed."""
+
+    package: str
+    versions: tuple[Any, Any]
+    symbol: Any
+    usages: list[Usage]
+
+
+@dataclass
 class Result:
     findings: list[Finding] = field(default_factory=list)
     checked: list[tuple[str, Any, Any]] = field(default_factory=list)
@@ -80,6 +90,7 @@ class Result:
     is_unmet: bool = False  # an upgrade that was asked for could not be checked
     deprecated: list[Deprecated] = field(default_factory=list)
     unlisted: list[Unlisted] = field(default_factory=list)
+    absent: list[Absent] = field(default_factory=list)
     origin: str = ""  # where the versions in use come from
     notes: list[str] = field(default_factory=list)  # what to know about this check
     releases: dict[str, Releases] = field(default_factory=dict)  # that were compared
@@ -128,6 +139,7 @@ class Result:
         self.unused = [name for name in self.unused if wants(name)]
         self.deprecated = [entry for entry in self.deprecated if wants(entry.package)]
         self.unlisted = []
+        self.absent = []
 
 
 class Answers(Protocol):
@@ -376,7 +388,19 @@ def compare(
             result.findings.append(hits[0])
         elif not hits and len(owners) == 1:
             _note_deprecated(owners[0], symbol, usages, result, ignore)
+            if len(possible) == 1:
+                _note_absent(owners[0], symbol, usages, result, ignore)
     result.deprecated.sort(key=lambda d: (d.package, str(d.symbol)))
+    paths = {a.symbol.path for a in result.absent}
+    result.absent = sorted(
+        # If a class is not there, neither are its methods.
+        (
+            a
+            for a in result.absent
+            if not any(a.symbol.path[:i] in paths for i in range(1, len(a.symbol.path)))
+        ),
+        key=lambda a: (a.package, str(a.symbol)),
+    )
     result.unsure = _first_unsure(unsure, ignore)
     if between:
         for releases in ready:
@@ -391,6 +415,25 @@ def compare(
     result.findings.sort(key=lambda f: (f.package, f.kind, str(f.symbol)))
     result.checked.sort()
     result.skipped.sort()
+
+
+# The C code of these adds names when it runs.
+FILLED = {("psycopg2", "errors")}
+
+
+def _note_absent(
+    releases: Releases, symbol: Any, usages: list[Usage], result: Result, ignore: set[str]
+) -> None:
+    if not isinstance(symbol, Symbol) or symbol.keyword or symbol.path[:2] in FILLED:
+        return
+    ends = releases.versions[0], releases.versions[-1]
+    if any(releases.package(v).state(symbol) is not State.MISSING for v in ends):
+        return
+    names = {".".join(symbol.path[:i]) for i in range(1, len(symbol.path) + 1)}
+    guarded = {u.path for u in usages if u.guarded}
+    usages = [u for u in usages if u.path not in guarded]
+    if usages and not ignore & {str(symbol), *names}:
+        result.absent.append(Absent(releases.name, ends, symbol, usages))
 
 
 def _note_deprecated(

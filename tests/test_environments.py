@@ -214,3 +214,24 @@ def test_pixi_tables_for_platforms_and_features():
     found = environments.pixi(content)
     names = {text for extra in found.extras for text in extra}
     assert names == {"scipy", "lib-latest", "lib-docker"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "git+https://user:secret@x.example/a.git",
+        "git+https://x.example/a.git@v1#egg=other",
+        "https://x.example/a-1.0-py3-none-any.whl",
+        "./a-1.0-py3-none-any.whl",
+        "a-1.0.tar.gz ; python_version > '3'",
+        "../a",
+        "C:\\a",
+    ],
+)
+def test_addresses_and_files_in_requirements(tmp_path, line):
+    (tmp_path / "requirements.txt").write_text(f"{line}\nlib>=1.0\n")
+    (tmp_path / "x.py").write_text("")
+    project = load_project(tmp_path)
+    assert [d.name for d in project.dependencies] == ["lib"]
+    assert len(project.skipped) == 1
+    assert "secret" not in str(project.skipped)

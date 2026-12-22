@@ -36,6 +36,10 @@ class JsDependency:
         return " or ".join(dict.fromkeys(r.text for r in self.ranges))
 
 
+class WorkspaceError(ProjectError):
+    """The packages below it are the projects."""
+
+
 @dataclass
 class JsProject:
     root: Path
@@ -87,7 +91,7 @@ def load_project(root: Path, with_sources: bool = True) -> JsProject:
                 continue
             dependencies.setdefault(name, JsDependency(name, [])).ranges.append(parsed)
     if not dependencies and not skipped and manifest.get("workspaces"):
-        raise ProjectError("this is a workspace; run depfloor in the directory of each package")
+        raise WorkspaceError("this is a workspace; run depfloor in the directory of each package")
     found = find_sources(root, source, exclude) if with_sources else []
     sources, links = without_links(root, found)
     skipped += links

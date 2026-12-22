@@ -226,7 +226,7 @@ def test_a_commit_with_a_file_outside_of_the_project(repo):
     target = repo / "target"
     target.mkdir()
     commit(repo, requirements_dot_txt="lib==1.0\n")
-    _, left = review_module._write(repo, tree, target)
+    _, left = review_module._write(repo, tree, target, Path())
     assert left == ["/planted.toml"]
     assert not [f for f in target.rglob("*") if f.is_file()]
 
@@ -268,7 +268,7 @@ def test_new_dependencies_are_named(repo, capsys):
     commit(repo, requirements_dot_txt="lib==2.0\n")
     assert cli.main(["review", "--base", "HEAD~1", "--summary", "s.md"]) == 0
     assert "nothing to compare: lib" in capsys.readouterr().out
-    assert "no dependency has another version" in (repo / "s.md").read_text()
+    assert "every dependency is new" in (repo / "s.md").read_text()
 
 
 def test_code_that_cannot_be_read_is_no_pass(repo, capsys):
@@ -331,3 +331,35 @@ def test_the_script_for_comments(tmp_path, login):
     assert len(run("")) == 1
     run("", known="12")
     assert "no longer changes" in text.read_text()
+
+
+def test_a_project_that_was_moved(repo, capsys):
+    (repo / "old").mkdir()
+    (repo / "app.py").rename(repo / "old" / "app.py")
+    more = "".join(f"# line {n}\n" for n in range(9))
+    commit(repo, old_in_requirements_dot_txt=f"{more}lib==1.0\n")
+    git(repo, "mv", "old", "new")
+    commit(repo, new_in_requirements_dot_txt=f"{more}lib==2.0\n")
+    assert cli.main(["review", "--base", "HEAD~1", "--path", "new"]) == 1
+    text = capsys.readouterr().out
+    assert "lib 1.0 -> 2.0: 1 problem" in text
+    assert "was in old before" in text
+
+
+def test_a_new_lock_file(repo, capsys):
+    commit(repo, requirements_dot_txt="lib==1.0\n")
+    (repo / "requirements.txt").unlink()
+    lock = '[[package]]\nname = "lib"\nversion = "2.0"\n'
+    commit(repo, pyproject_dot_toml=project("lib>=1"), uv_dot_lock=lock)
+    assert cli.main(["review", "--base", "HEAD~1"]) == 1
+    assert "lib 1.0 -> 2.0: 1 problem" in capsys.readouterr().out
+
+
+def test_no_password_gets_into_a_comment(repo, capsys):
+    line = "lib @ git+https://user:secret@x.example/lib@v{}\n"
+    commit(repo, requirements_dot_txt=line.format(1))
+    commit(repo, requirements_dot_txt=line.format(2))
+    assert cli.main(["review", "--base", "HEAD~1", "--comment", "c.md"]) == 2
+    text = capsys.readouterr().err + (repo / "c.md").read_text(encoding="utf-8")
+    assert "x.example" in text
+    assert "secret" not in text

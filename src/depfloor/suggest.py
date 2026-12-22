@@ -59,6 +59,7 @@ def advise(result: Result) -> None:
         try:
             last = _last_with(releases, finding)
             old, new = releases.package(last), _newest(releases, finding)
+            in_use = releases.package(finding.works)
             ask = getattr(old, "deprecated", None)
             if ask and not finding.symbol.keyword and (said := ask(finding.symbol)):
                 finding.warned, finding.warned_in = said, last
@@ -66,6 +67,9 @@ def advise(result: Result) -> None:
                 finding.instead = _python(old, new, finding.symbol)
             elif isinstance(old, JsPackage) and isinstance(new, JsPackage):
                 finding.instead = _javascript(old, new, finding.symbol, finding.package)
+            if finding.instead and finding.instead.works_before and last != finding.works:
+                works = in_use.state(finding.instead.symbol) is State.EXISTS
+                finding.instead = replace(finding.instead, works_before=works)
         except (PackageIndexError, ArchiveError, _TooComplexError, RecursionError):
             continue
 

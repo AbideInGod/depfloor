@@ -912,3 +912,10 @@ def test_the_best_checksum_counts(integrity, algorithm, tmp_path):
         return
     with pytest.raises(PackageIndexError, match="no usable checksum"):
         Registry(cache=tmp_path).fetch(found)
+
+
+@pytest.mark.parametrize("line", ["import typeof A from './a';", "import type { A } from './a';"])
+def test_flow_types_in_a_commonjs_file(line):
+    code = f"'use strict';\n{line}\nmodule.exports = {{ get View() {{ return 1; }} }};\n"
+    found = package({"index.js": code})
+    assert found.state(JsSymbol("lib", "View")) is not State.MISSING

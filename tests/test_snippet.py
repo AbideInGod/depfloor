@@ -35,6 +35,11 @@ def index(monkeypatch: pytest.MonkeyPatch) -> Index:
     return found
 
 
+@pytest.fixture(autouse=True)
+def few(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(snippet, "MANY", 2)
+
+
 def python(code: str, **versions: str) -> snippet.Report:
     return snippet.check(code, "python", versions, today=TODAY)
 
@@ -51,8 +56,11 @@ def test_names_that_exist():
 
 def test_a_made_up_package():
     found = python("import os\nimport fastlib_pro\n")
-    assert texts(found) == ["PyPI has no package fastlib_pro, so it may be made up"]
-    assert found.problems[0].line == 2
+    # The package of a module can have any name, so this is no proof.
+    assert not found.problems
+    assert not found.is_complete
+    assert "PyPI has no package fastlib_pro" in found.unknown[0].text
+    assert found.unknown[0].line == 2
 
 
 def test_a_package_that_is_only_tried():
@@ -78,7 +86,8 @@ def test_another_version():
 def test_a_package_without_the_module():
     found = python("import other\n")
     assert not found.problems
-    assert "without a module other" in found.warnings[0]
+    assert "without a module other" in found.unknown[0].text
+    assert not found.is_complete
 
 
 def test_a_module_that_packages_share():
@@ -131,20 +140,20 @@ def test_javascript(monkeypatch):
             return super().releases(name)
 
     names = {"index.js": "export function parse() {}\nexport const size = 1;"}
-    fake = Registry({"lib": {"1.0.0": names}})
+    fake = Registry({"pack": {"1.0.0": names}})
     monkeypatch.setattr(snippet, "Registry", lambda url: fake)
     monkeypatch.setattr(snippet, "_npm_start", lambda registry, name: date(2025, 12, 1))
     code = (
-        'import fs from "node:fs";\nimport { parse, parze } from "lib";\n'
-        'import made from "lib-made-up";\nimport own from "./own";\nimport a from "@/a";\n'
+        'import fs from "node:fs";\nimport { parse, parze } from "pack";\n'
+        'import made from "pack-made-up";\nimport own from "./own";\nimport a from "@/a";\n'
     )
     found = snippet.check(code, "javascript", today=TODAY)
     assert [(p.symbol, p.similar) for p in found.problems] == [
-        ("lib.parze", "lib.parse"),
-        ("lib-made-up", ""),
+        ("pack.parze", "pack.parse"),
+        ("pack-made-up", ""),
     ]
-    assert found.unsure == ["@/a"]
-    assert "lib is new" in found.warnings[0]
+    assert found.unsure == []
+    assert "pack is new" in found.warnings[0]
 
 
 def test_nothing_to_check_is_no_pass(tmp_path, capsys):
@@ -152,3 +161,56 @@ def test_nothing_to_check_is_no_pass(tmp_path, capsys):
     file.write_text("import os\nx = 1\n")
     assert cli.main(["snippet", str(file)]) == 2
     assert "nothing to check" in capsys.readouterr().out
+
+
+def test_a_package_that_only_has_the_same_name(monkeypatch):
+    monkeypatch.setattr(snippet, "MANY", 20)
+    found = python("import lib\nlib.creat()\n")
+    assert not found.problems
+    assert "may be another package" in found.unknown[0].text
+    # It is the right one if it has something else that the code uses, or the project needs it.
+    assert python("import lib\nlib.creat()\nlib.Box()\n").problems
+    assert python("import lib\nlib.creat()\n", lib="2.0").problems
+
+
+def test_a_package_with_a_usual_other_name(index):
+    index.archives["python-thing"] = Index({"x": {"1.0": {"thing.py": "def a(): pass"}}}).archives[
+        "x"
+    ]
+    index.data.update(Index({"x": {"1.0": {"thing.py": "def a(): pass"}}}).data)
+    found = python("import thing\nthing.a()\n")
+    assert [p.package for p in found.packages] == ["python-thing"]
+
+
+def test_types_in_typescript(monkeypatch):
+    from test_javascript import FakeRegistry
+
+    own = {
+        "index.js": "export const f = 1;",
+        "index.d.ts": "export const f: number; export interface Options {}",
+    }
+    old = {"index.js": "exports.g = 1;"}
+    packages = {
+        "own": {"1.0.0": own},
+        "old": {"1.0.0": old},
+        "@types/old": {"1.0.0": {"index.d.ts": "export type Request = string;"}},
+        "@types/only-types": {"1.0.0": {"index.d.ts": "export type A = string;"}},
+        "open": {"1.0.0": {**old, "index.d.ts": 'export * from "elsewhere";'}},
+    }
+    monkeypatch.setattr(snippet, "Registry", lambda url: FakeRegistry(packages))
+    monkeypatch.setattr(snippet, "_npm_start", lambda registry, name: None)
+    code = (
+        'import { f, Options, Optionss } from "own";\nimport { g, Request, Reqest } from "old";\n'
+        'import { A } from "only-types";\nimport { B } from "open";\nimport x from "utils/x";\n'
+    )
+    found = snippet.check(code, "javascript", today=TODAY)
+    assert [p.symbol for p in found.problems] == ["own.Optionss", "old.Reqest"]
+    assert found.unsure == ["open.B", "utils"]
+
+
+def test_the_versions_that_a_project_allows(tmp_path, capsys):
+    file = tmp_path / "x.py"
+    file.write_text("import lib\nlib.gone()\n")
+    (tmp_path / "requirements.txt").write_text("lib<2\n")
+    assert cli.main(["snippet", str(file), "--path", str(tmp_path)]) == 0
+    assert "lib 1.0" in capsys.readouterr().out

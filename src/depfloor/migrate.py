@@ -45,6 +45,7 @@ class Migration:
     files: dict[Path, tuple[bytes, bytes]] = field(default_factory=dict)  # before and after
     done: list[Done] = field(default_factory=list)
     left: list[Left] = field(default_factory=list)
+    unsure: list[str] = field(default_factory=list)  # names that may or may not be gone
 
 
 @dataclass

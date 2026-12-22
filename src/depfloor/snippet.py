@@ -6,8 +6,9 @@ version that would be installed. Nothing is installed or run.
 
 from __future__ import annotations
 
+import time
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
@@ -19,11 +20,11 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
 from .api import ArchiveError, State, Symbol
-from .check import PythonReleases, is_call
+from .check import FILLED, PythonReleases, is_call
 from .history import _Search
 from .index import DEFAULT_INDEX, Index, PackageIndexError
 from .javascript.check import NpmReleases
-from .javascript.package import JsSymbol, package_name
+from .javascript.package import JsPackage, JsSymbol, package_name
 from .javascript.project import JsDependency
 from .javascript.registry import DEFAULT_REGISTRY, Registry
 from .javascript.semver import Range
@@ -41,8 +42,41 @@ MAX_CODE = 1024 * 1024
 MAX_PACKAGES = 50
 MAX_SEARCHES = 5
 NEW_DAYS = 90
+MANY = 20  # releases, which packages have that are more than somebody's first try
+SECONDS = 20.0  # for all searches in older releases
 # Modules whose package has another name.
 PACKAGES = {
+    "dns": "dnspython", "django_filters": "django-filter", "allauth": "django-allauth",
+    "storages": "django-storages", "nmap": "python-nmap", "gitlab": "python-gitlab",
+    "vlc": "python-vlc", "cairo": "pycairo", "OpenGL": "pyopengl", "Cryptodome": "pycryptodomex",
+    "RPi": "rpi-gpio", "aws_cdk": "aws-cdk-lib", "skopt": "scikit-optimize",
+    "consul": "python-consul", "exiftool": "pyexiftool", "pywintypes": "pywin32",
+    "win32service": "pywin32", "win32serviceutil": "pywin32", "win32event": "pywin32",
+    "win32file": "pywin32", "win32process": "pywin32", "win32clipboard": "pywin32",
+    "_pytest": "pytest", "tortoise": "tortoise-orm", "whisper": "openai-whisper",
+    "jenkins": "python-jenkins", "memcache": "python-memcached", "daemon": "python-daemon",
+    "bson": "pymongo", "gridfs": "pymongo", "ffmpeg": "ffmpeg-python", "z3": "z3-solver",
+    "weaviate": "weaviate-client", "crontab": "python-crontab", "binance": "python-binance",
+    "clip": "openai-clip", "qdrant_client": "qdrant-client", "pinecone": "pinecone",
+    "sentence_transformers": "sentence-transformers", "flask_cors": "flask-cors",
+    "debug_toolbar": "django-debug-toolbar", "crispy_forms": "django-crispy-forms",
+    "rest_framework_simplejwt": "djangorestframework-simplejwt", "guardian": "django-guardian",
+    "import_export": "django-import-export", "mptt": "django-mptt", "taggit": "django-taggit",
+    "simple_history": "django-simple-history", "waffle": "django-waffle", "ninja":
+    "django-ninja", "channels": "channels", "smbus": "smbus", "can": "python-can", "ldap3":
+    "ldap3", "pcapy": "pcapy", "scapy": "scapy", "shapefile": "pyshp", "osgeo": "gdal",
+    "mpi4py": "mpi4py", "pyaudio": "pyaudio", "pwn": "pwntools", "markdown": "markdown",
+    "igraph": "igraph", "nio": "matrix-nio", "vobject": "vobject", "editor": "python-editor",
+    "Bio": "biopython", "rdflib": "rdflib", "xdist": "pytest-xdist", "pyscf": "pyscf",
+    "unidecode": "unidecode", "stdnum": "python-stdnum", "Foundation": "pyobjc-framework-cocoa",
+    "AppKit": "pyobjc-framework-cocoa", "objc": "pyobjc-core", "pkg_about": "pkg-about",
+    "prompt_toolkit": "prompt-toolkit", "winreg": "winreg", "hydra_plugins": "hydra-core",
+    "sqlalchemy_utils": "sqlalchemy-utils", "flask_sqlalchemy": "flask-sqlalchemy",
+    "PyQt5": "pyqt5", "PyQt6": "pyqt6", "PySide6": "pyside6", "sip": "sip", "skvideo":
+    "scikit-video", "pyasn1": "pyasn1", "mongoengine": "mongoengine", "dbus": "dbus-python",
+    "apt": "python-apt", "rtmidi": "python-rtmidi", "xmlsec": "xmlsec", "saml2": "pysaml2",
+    "onelogin": "python3-saml", "Pyro4": "pyro4", "evdev": "evdev", "hid": "hidapi",
+    "bluetooth": "pybluez", "smartcard": "pyscard", "pyperclip": "pyperclip",
     "google.protobuf": "protobuf", "google.genai": "google-genai",
     "google.generativeai": "google-generativeai",
     "cv2": "opencv-python", "PIL": "pillow", "yaml": "pyyaml", "sklearn": "scikit-learn",
@@ -66,6 +100,12 @@ PACKAGES = {
     "python-xlib", "pynput": "pynput", "pyximport": "cython", "Cython": "cython",
     "umap": "umap-learn", "hydra": "hydra-core", "community": "python-louvain",
     "pytorch_lightning": "pytorch-lightning", "speech_recognition": "speechrecognition",
+}  # fmt: skip
+# Directories that projects give a short name, although packages on npm have these names, too.
+FOLDERS = {
+    "app", "assets", "components", "config", "constants", "containers", "context", "core",
+    "features", "hooks", "layouts", "lib", "modules", "pages", "services", "shared", "src",
+    "store", "styles", "types", "ui", "utils", "views",
 }  # fmt: skip
 # Many packages share these.
 SHARED = {
@@ -106,18 +146,22 @@ class Report:
     unsure: list[str] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
     names: int = 0
+    unknown: list[Problem] = field(default_factory=list)  # modules of which package?
 
     @property
     def is_empty(self) -> bool:
-        return not (self.packages or self.problems or self.unsure or self.failed)
+        found = self.packages or self.problems or self.unsure or self.failed or self.unknown
+        return not found
 
     @property
     def is_complete(self) -> bool:
         """A run that looked at nothing must not look like a pass."""
-        return not self.failed and not self.is_empty
+        return not self.failed and not self.unknown and not self.is_empty
 
 
-Versions = dict[str, str]  # canonical names of packages, and the version to look at
+Pick = Callable[[Sequence[Any]], list[Any]]
+# Canonical names of packages, and the version to look at, or what picks those that are allowed.
+Versions = dict[str, str | list[str] | Pick]
 
 
 def check(
@@ -153,7 +197,12 @@ def _pick(name: str, releases: Any, known: Iterable[Any], versions: Versions) ->
     if wanted is None:
         return
     every = sorted(known)
-    same = [v for v in every if _normal(_plain(v)) == _normal(wanted)]
+    if callable(wanted):
+        same = wanted(every)
+        wanted = "that the project allows"
+    else:
+        texts = {_normal(w) for w in ([wanted] if isinstance(wanted, str) else wanted)}
+        same = [v for v in every if _normal(_plain(v)) in texts]
     if not same:
         raise PackageIndexError(f"there is no release {wanted}")
     releases.versions = [v for v in every if v <= same[-1] and (is_stable(v) or v == same[-1])]
@@ -171,6 +220,21 @@ def _candidates(modules: Iterable[tuple[str, ...]]) -> list[str]:
             names += ["-".join(module[:i]) for i in range(min(len(module), 4), 1, -1)]
     top = next(iter(modules))[0]
     return list(dict.fromkeys(canonicalize_name(n) for n in (*names, PACKAGES.get(top, top))))
+
+
+def _variants(top: str) -> list[str]:
+    """What else the package may be called, if none is known for sure."""
+    if top in PACKAGES or top in SHARED:
+        return []
+    forms = ("python-{}", "py{}", "{}-python", "django-{}", "python3-{}", "{}-py", "{}-client")
+    return [canonicalize_name(form.format(top)) for form in forms]
+
+
+def _is_known(top: str, releases: Any, versions: Versions) -> bool:
+    """Whether this is surely the package that code means by the name of the module."""
+    known = canonicalize_name(PACKAGES.get(top, "-")) == releases.name
+    in_project = canonical(releases.name) in versions
+    return known or in_project or len(releases.archives) >= MANY
 
 
 def _python(code: str, versions: Versions, index: Index) -> Report:
@@ -191,18 +255,23 @@ def _python(code: str, versions: Versions, index: Index) -> Report:
     def load(top: str) -> list[PythonReleases] | Exception | None:
         """The packages that have the modules; None if there is none of the name."""
         modules = {s.path for s in by_top[top]}
-        found = []
+        found: list[PythonReleases] = []
         exists = False
-        for name in _candidates(modules):
+        usual = _candidates(modules)
+        for name in (*usual, *_variants(top)):
+            if found and name not in usual:
+                break
             try:
                 releases = PythonReleases(Dependency(name, [SpecifierSet()], pythons), index)
                 _pick(name, releases, releases.archives, versions)
                 if not releases.versions:
                     continue
-                exists = True
+                exists |= name in usual
                 package = releases.package(releases.versions[-1])
             except (PackageIndexError, ArchiveError) as exc:
                 if str(exc).startswith("HTTP 404"):
+                    continue
+                if name not in usual:
                     continue
                 return exc
             if top in package.top_level:
@@ -212,25 +281,26 @@ def _python(code: str, versions: Versions, index: Index) -> Report:
     with ThreadPoolExecutor(max_workers=8) as pool:
         loaded = list(zip(by_top, pool.map(load, by_top), strict=True))
     searches = 0
+    until = time.monotonic() + SECONDS
     for top, outcome in loaded:
         symbols = by_top[top]
         first = min(symbols.values(), key=lambda u: (u.line, u.column))
         if outcome is None:
-            text = f"PyPI has no package {top}, so it may be made up"
+            text = f"PyPI has no package {top}. It is made up, or its package has another name"
             if top in SHARED or all(u.guarded for u in symbols.values()):
                 report.unsure.append(top)
             else:
-                report.problems.append(Problem("package", text, first.line, first.column, top))
+                report.unknown.append(Problem("package", text, first.line, first.column, top))
             continue
         if isinstance(outcome, Exception):
             report.failed.append((top, str(outcome)))
             continue
         if not outcome:
-            report.unsure.append(top)
-            report.warnings.append(
-                f"PyPI has {_candidates({(top,)})[0]}, but without a module {top}; "
-                "it comes from a package with another name, or it is made up"
+            text = (
+                f"PyPI has {_candidates({(top,)})[0]}, but without a module {top}. It is made up, "
             )
+            text += "or its package has another name"
+            report.unknown.append(Problem("package", text, first.line, first.column, top))
             continue
         for releases in outcome:
             days = [a.uploaded[:10] for a in releases.archives.values() if a.uploaded]
@@ -239,6 +309,7 @@ def _python(code: str, versions: Versions, index: Index) -> Report:
             report.packages.append(Found(top, releases.name, newest, began))
         packages = [(r, r.package(r.versions[-1])) for r in outcome]
         gone: list[tuple[Symbol, Any]] = []
+        fits = any(_is_known(top, r, versions) for r in outcome)
         for symbol, usage in symbols.items():
             if usage.guarded:
                 continue
@@ -246,7 +317,10 @@ def _python(code: str, versions: Versions, index: Index) -> Report:
             if not is_call(symbol):
                 report.names += 1
             if State.EXISTS in states:
+                fits |= len(symbol.path) > 1
                 continue
+            if symbol.path[:2] in FILLED:
+                states = {State.UNKNOWN}
             # Other packages may have the rest of a shared module.
             is_elsewhere = top in SHARED and not any(
                 p.has_module(symbol.path[:3]) for _, p in packages
@@ -256,6 +330,11 @@ def _python(code: str, versions: Versions, index: Index) -> Report:
                     report.unsure.append(str(symbol))
             else:
                 gone.append((symbol, usage))
+        if gone and not fits:
+            text = f"PyPI's {outcome[0].name} has nothing that the code uses from {top}, so it may "
+            text += "be another package"
+            report.unknown.append(Problem("package", text, first.line, first.column, top))
+            continue
         for symbol, usage in _roots(gone):
             releases, package = packages[0]
             newest = f"{releases.name} {releases.versions[-1]}"
@@ -265,7 +344,7 @@ def _python(code: str, versions: Versions, index: Index) -> Report:
                 text = f"{symbol} does not exist in {newest}"
                 if searches < MAX_SEARCHES:
                     searches += 1
-                    text += _past(releases, symbol)
+                    text += _past(releases, symbol, until)
             similar = _similar(package, symbol)
             report.problems.append(
                 Problem("name", text, usage.line, usage.column, str(symbol), similar)
@@ -289,12 +368,25 @@ def _roots(gone: list[tuple[Symbol, Any]]) -> list[tuple[Symbol, Any]]:
     return list(kept.values())
 
 
-def _past(releases: Any, symbol: Any) -> str:
+class _QuickSearch(_Search):
+    """Gives up after a while, as this only makes the message better."""
+
+    until = 0.0
+
+    def state(self, position: int) -> State:
+        if position not in self.states and time.monotonic() > self.until:
+            return State.UNKNOWN
+        return super().state(position)
+
+
+def _past(releases: Any, symbol: Any, until: float) -> str:
     """Whether an earlier release had it."""
     versions = releases.versions
     releases.versions = [v for v in versions if is_stable(v)] or versions
     try:
-        answer = _Search(releases, symbol).run()
+        search = _QuickSearch(releases, symbol)
+        search.until = until
+        answer = search.run()
     finally:
         releases.versions = versions
     if answer.kind == "never":
@@ -343,11 +435,19 @@ def _javascript(code: str, versions: Versions, registry: Registry) -> Report:
     for usage in usages:
         specifier = usage.symbol.specifier
         name = package_name(specifier)
-        if specifier[:1] in "./#~" or ":" in specifier or name in OF_NODE or name == "@":
+        if (
+            specifier[:1] in "./#~$"
+            or specifier.startswith("@/")
+            or ":" in specifier
+            or name in OF_NODE
+            or name == "@"
+        ):
             continue
         by_package[name].setdefault(usage.symbol, usage)
     if len(by_package) > MAX_PACKAGES:
         raise ProjectError(f"the code imports more than {MAX_PACKAGES} packages")
+
+    others: dict[str, JsPackage | None] = {}
 
     def load(name: str) -> NpmReleases | Exception | None:
         try:
@@ -360,16 +460,28 @@ def _javascript(code: str, versions: Versions, registry: Registry) -> Report:
         except (PackageIndexError, ArchiveError) as exc:
             return None if str(exc).startswith("HTTP 404") else exc
 
+    def types(name: str) -> JsPackage | None:
+        """The declarations for TypeScript that others wrote for a package."""
+        if name not in others:
+            others[name] = None
+            package = load("@types/" + name.removeprefix("@").replace("/", "__"))
+            if isinstance(package, NpmReleases):
+                others[name] = package.package(package.versions[-1])
+        return others[name]
+
     with ThreadPoolExecutor(max_workers=8) as pool:
         loaded = list(zip(by_package, pool.map(load, by_package), strict=True))
     searches = 0
+    until = time.monotonic() + SECONDS
     for name, outcome in loaded:
         symbols = by_package[name]
         first = min(symbols.values(), key=lambda u: (u.line, u.column))
         if outcome is None:
             text = f"npm has no package {name}, so it may be made up"
-            if name.startswith("@/"):  # Usually an alias for files of the project.
-                report.unsure.append(name)
+            if types(name):
+                report.packages.append(Found(name, f"@types/{name}"))
+            elif name.removeprefix("@").partition("/")[0] in FOLDERS:
+                report.unsure.append(name)  # Usually an alias for files of the project.
             else:
                 report.problems.append(Problem("package", text, first.line, first.column, name))
             continue
@@ -378,6 +490,9 @@ def _javascript(code: str, versions: Versions, registry: Registry) -> Report:
             continue
         newest = outcome.versions[-1]
         package = outcome.package(newest)
+        if name in FOLDERS and any(package.state(s) is State.MISSING for s in symbols):
+            report.unsure.append(name)
+            continue
         report.packages.append(Found(name, name, str(newest), _npm_start(registry, name)))
         for symbol, usage in symbols.items():
             if usage.guarded:
@@ -387,10 +502,20 @@ def _javascript(code: str, versions: Versions, registry: Registry) -> Report:
             if state is State.UNKNOWN:
                 report.unsure.append(str(symbol))
             elif state is State.MISSING:
+                # TypeScript also lets code import types without saying that they are types.
+                if symbol.name and not symbol.member and not symbol.keyword:
+                    found = {package.declares(symbol.name)}
+                    if State.EXISTS not in found and (extra := types(name)):
+                        found.add(extra.declares(symbol.name))
+                    if State.EXISTS in found:
+                        continue
+                    if State.UNKNOWN in found:
+                        report.unsure.append(str(symbol))
+                        continue
                 text = f"{symbol} does not exist in {name} {newest}"
                 if searches < MAX_SEARCHES:
                     searches += 1
-                    text += _past(outcome, symbol)
+                    text += _past(outcome, symbol, until)
                 names = {
                     s.name
                     for s in package.public(name)
