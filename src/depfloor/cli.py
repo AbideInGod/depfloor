@@ -89,6 +89,14 @@ examples:
 
 other commands (each has its own --help):
   depfloor upgrade pydantic      what breaks if you upgrade a dependency
+  depfloor safe                  the newest version of each that breaks nothing
+  depfloor security              known security holes, and safe updates for them
+  depfloor migrate               change your code to what replaces removed names
+  depfloor age                   dependencies whose oldest allowed version is very old
+  depfloor snippet code.py       look for made-up names in code that an AI wrote
+  depfloor review --base main    what the new versions in a pull request break
+  depfloor watch                 check again whenever a file changes
+  depfloor view                  go through the results on the whole screen
   depfloor when react useState   in which release something was added
   depfloor diff httpx 0.27 0.28  everything that changed between two versions
   depfloor diff                  what changed in your package since its last release
@@ -512,6 +520,14 @@ def _init_parser() -> argparse.ArgumentParser:
         "--updates", action="store_true",
         help="also let GitHub's Dependabot open pull requests with new versions",
     )  # fmt: skip
+    parser.add_argument(
+        "--comment", action="store_true",
+        help="also write comments on pull requests that say what new versions break",
+    )  # fmt: skip
+    parser.add_argument(
+        "--security-tab", action="store_true",
+        help="also show the results in the repository's Security tab",
+    )  # fmt: skip
     return parser
 
 
@@ -766,7 +782,8 @@ def _init(args: argparse.Namespace) -> int:
     projects = [(folder.relative_to(root).as_posix(), name) for folder, name in find_projects(root)]
     if not projects:
         raise ProjectError(f"found no project in {root} or below")
-    written = list(workflows.write(root, projects, args.tests, args.diff, args.updates))
+    options = (args.tests, args.diff, args.updates, args.comment, args.security_tab)
+    written = list(workflows.write(root, projects, *options))
     for file, is_new in written:
         shown = file.relative_to(root).as_posix()
         print(report.printable(f"wrote {shown}" if is_new else f"{shown} is there already: kept"))

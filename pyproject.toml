@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "depfloor"
-version = "0.10.0"
+version = "0.11.0"
 description = "Statically check that your code works with the dependency versions that it can get, in Python, JavaScript, PHP, Ruby, Rust, Go, Java, C#, Swift, C++, R and more"
 readme = "README.md"
 license = "MIT"

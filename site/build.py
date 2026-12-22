@@ -192,6 +192,17 @@ GUIDE: list[tuple[str, str, str, list[str]]] = [
      ["quick-start", "example", "what-it-checks", "why"]),
     ("upgrades", "Upgrades and single names",
      "See what an upgrade would break, and when a package got a name.", ["?upgrade", "?when"]),
+    ("safe-versions", "Safe versions",
+     "Find versions that break nothing, and fix security holes without breaking your code.",
+     ["?safe"]),
+    ("pull-requests", "Pull requests",
+     "Get a comment that says what a new version breaks, and in which lines.",
+     ["?pull-requests"]),
+    ("ai-code", "Check AI-written code",
+     "Find packages and functions that an AI made up.", ["?snippet"]),
+    ("reports", "Watch, view and reports",
+     "Check while you work, and show the results on the screen, as a web page or on GitHub.",
+     ["?views"]),
     ("warnings", "Warnings",
      "Names that are deprecated, and packages that you import but do not list.", ["?warnings"]),
     ("compare", "Compare versions",
@@ -226,9 +237,11 @@ GUIDE: list[tuple[str, str, str, list[str]]] = [
 ]  # fmt: skip
 OWN_TEXT = {
     "python": """
-<p>In a directory with a <code>pyproject.toml</code>, <code>setup.cfg</code> or
-<code>setup.py</code>, depfloor checks the modules, names, class members and keyword arguments
-that you use from your dependencies. It also follows objects whose class it can tell, such as
+<p>In a directory with a <code>pyproject.toml</code>, <code>setup.cfg</code>,
+<code>setup.py</code>, or only a <code>requirements.txt</code>, <code>Pipfile</code>,
+<code>environment.yml</code> or <code>pixi.toml</code>, depfloor checks the modules,
+names, class members and keyword arguments that you use from your dependencies.
+It also follows objects whose class it can tell, such as
 <code>client = httpx.Client()</code>.</p>
 <pre><code>[project]
 name = "example"

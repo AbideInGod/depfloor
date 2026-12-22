@@ -55,4 +55,17 @@ wrong answers. To save downloads, depfloor first reads only the
 list of files at the end of large wheels, which no hash covers. It uses that list only to
 decide whether the project imports the package at all.
 
+## What else is asked
+
+- `depfloor security` sends the names of your direct dependencies to `api.osv.dev`, and nothing else.
+- `--notes` asks `pypi.org`, `registry.npmjs.org` or `crates.io` for the page of a package, and
+  `api.github.com` and `raw.githubusercontent.com` for its release notes. If `GITHUB_TOKEN` or
+  `GH_TOKEN` is set, only `api.github.com` gets it.
+- `depfloor snippet` and `depfloor age` ask the registry when releases came out.
+- The GitHub action writes comments and results with the token of the workflow. In pull requests
+  from forks, that token can only read.
+
+Release notes, code and names are text that others wrote. depfloor shows them without what could
+control a terminal, a comment, a web page or GitHub Actions.
+
 Wrong files can lead to wrong answers, but not to executing anything.

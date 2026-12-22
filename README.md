@@ -12,6 +12,9 @@
   <a href="#quick-start">Quick start</a> &middot;
   <a href="#example">Example</a> &middot;
   <a href="#upgrade">Before an upgrade</a> &middot;
+  <a href="#safe">Safe versions</a> &middot;
+  <a href="#pull-requests">Pull requests</a> &middot;
+  <a href="#snippet">AI-written code</a> &middot;
   <a href="#diff">Compare versions</a> &middot;
   <a href="#test">Run tests</a> &middot;
   <a href="#why">Why not just…</a> &middot;
@@ -56,7 +59,7 @@ uvx depfloor depfloor/examples/cpp
 <p>The directory <code>examples</code> has one for each language.</p>
 <p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin, C#, Swift, C, C++, Scala, Clojure, Elixir, Erlang, R, Julia, Lua or Bash.</p>
 <p>No Python and no uv? <a href="https://github.com/AbideInGod/depfloor/releases/latest">Each release</a> has programs for Windows and Linux that need neither. Download the one for your system, and run it in your project's directory. <code>SHA256SUMS</code> has their checksums.</p>
-<p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, <code>composer.json</code>, <code>Cargo.toml</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, a <code>.csproj</code> file, or one of the files <a href="#more">listed below</a>.</p>
+<p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>requirements.txt</code>, <code>Pipfile</code>, Conda's <code>environment.yml</code>, <code>pixi.toml</code>, <code>package.json</code>, <code>composer.json</code>, <code>Cargo.toml</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, a <code>.csproj</code> file, or one of the files <a href="#more">listed below</a>. It also checks the Python code in Jupyter notebooks. Packages that only Conda has are skipped, as it reads those on PyPI.</p>
 <a name="example"></a><h2>Example</h2>
 <p>Litestar 2.25.0 declared <code>anyio&gt;=3</code> but imported <code>anyio.Path</code>. Tests on the latest AnyIO can pass while users on 3.0.0 get an import error. Here is one of the 32 findings from that scan.</p>
 <pre><code class="language-text">anyio.Path does not exist in anyio 3.0.0, which `&gt;=3` allows; added in 3.3.0
@@ -88,11 +91,59 @@ httpx.get(proxies=) no longer exists in httpx 0.29.0; you use 0.24.0; removed in
 
 httpx 0.24.0 -&gt; 0.29.0: 1 problem
 </code></pre>
-<p>Name several packages, or none to check them all. <code>react@19</code> means the newest 19.x. It reads <code>uv.lock</code>, <code>poetry.lock</code>, <code>pdm.lock</code>, <code>package-lock.json</code>, <code>composer.lock</code> and <code>Cargo.lock</code>. Go modules only get upgrades with the same import path. It does not find changed behavior, so still run your tests.</p>
+<p>If something else does the same, depfloor names it: "use networkx.to_numpy_array instead". It gets that from the package itself, or says that it is only a guess. Add <code>--notes</code> to also see what the release notes say about it.</p>
+<p>Name several packages, or none to check them all. <code>react@19</code> means the newest 19.x. It reads <code>uv.lock</code>, <code>poetry.lock</code>, <code>pdm.lock</code>, <code>Pipfile.lock</code>, <code>pixi.lock</code>, <code>conda-lock.yml</code>, <code>package-lock.json</code>, <code>composer.lock</code>, <code>Cargo.lock</code> and others. Go modules only get upgrades with the same import path. It does not find changed behavior, so still run your tests.</p>
 <p><code>depfloor when</code> tells you in which release something was added or removed, for Python, npm, Rust and PHP packages:</p>
 <pre><code class="language-text">$ uvx depfloor@latest when httpx "httpx.get(proxy)"
 httpx.get(proxy=) was added in 0.26.0 (0.25.2 does not have it); httpx 0.29.0 has it [PyPI]
 </code></pre>
+<p><code>depfloor migrate</code> changes your Python code to match: names and keywords that were renamed or moved. It only changes what has one sure replacement, lists the rest for you, and shows the changes first. Add <code>--write</code> to make them, and run your tests afterwards.</p>
+<pre><code class="language-text">$ uvx depfloor@latest migrate scipy
+-    stats.binom_test(3, 10)
++    stats.binomtest(3, 10)
+</code></pre>
+<a name="safe"></a><h2>Safe versions and security updates</h2>
+<p><code>depfloor safe</code> finds the newest version of each dependency that still has everything your code uses:</p>
+<pre><code class="language-text">$ uvx depfloor@latest safe
+httpx 0.22.0 -&gt; 0.27.2: as far as you can go; 0.28.0 breaks this:
+    httpx.Client(proxies=) (x.py:3)
+requests 2.25.0 -&gt; 2.34.2: the newest; has all that you use
+</code></pre>
+<p><code>depfloor security</code> lists known security holes in the versions that you use, and the lowest version that fixes them without breaking your code:</p>
+<pre><code class="language-text">$ uvx depfloor@latest security
+httpx 0.22.0 has 1 known security hole:
+    CVE-2021-41945 (critical): Improper Input Validation in httpx
+    =&gt; 0.23.0 has none of them and has all that your code uses
+</code></pre>
+<p>It asks <a href="https://osv.dev">osv.dev</a>, which gets the names of your packages, and nothing else. It only looks at your direct dependencies.</p>
+<p><code>depfloor age</code> checks a rule for libraries in Python and JavaScript: the oldest version that you allow has been out for at least 12 months, so that others need not have the newest. Change the number with <code>--months</code>, or with <code>min-age-months</code> in <code>[tool.depfloor]</code>.</p>
+<a name="pull-requests"></a><h2>Pull requests</h2>
+<p>Dependabot and Renovate say which versions are new. depfloor adds a comment that says what they break in your code, and in which lines:</p>
+<table>
+<thead>
+<tr><th>Dependency</th><th>From</th><th>To</th><th>Your code</th></tr>
+</thead>
+<tbody>
+<tr><td><code>react-dom</code></td><td><code>18.3.1</code></td><td><code>19.3.1</code></td><td>❌ 1 problem</td></tr>
+</tbody>
+</table>
+<p>To set it up, run <code>uvx depfloor@latest init --comment</code>. In a workflow of your own, it is <code>comment: true</code> with the permission <code>pull-requests: write</code>. Pull requests from forks cannot get comments; there, the result is on the page of the run. To try it on your computer:</p>
+<pre><code class="language-bash">uvx depfloor@latest review --base origin/main
+</code></pre>
+<a name="snippet"></a><h2>Check code that an AI wrote</h2>
+<p>AI models sometimes make up packages and functions. <code>depfloor snippet</code> looks up each one that some Python, JavaScript or TypeScript uses, without running it:</p>
+<pre><code class="language-text">$ uvx depfloor@latest snippet code.ts
+line 1: react.useStat does not exist in react 19.3.1, nor in any other release that was looked at, so it may be made up; did you mean react.useState?
+line 3: npm has no package react-super-magic-hooks-xyz, so it may be made up
+</code></pre>
+<p>It also warns about packages that are only a few weeks old, as attackers register names that AI models make up. Use <code>-</code> to pipe code in, and <code>--path</code> to look at the versions that a project uses. <a href="#ai">AI assistants</a> can call it before they show you the code.</p>
+<a name="views"></a><h2>More ways to see the results</h2>
+<ul>
+<li><code>depfloor watch</code> checks again whenever you change a file, and once an hour for new releases.</li>
+<li><code>depfloor view</code> shows the results on the whole screen of the terminal, with the code of each place. Go through them with the arrow keys.</li>
+<li><code>--html report.html</code> writes a web page that you can send to others. It loads nothing from the internet.</li>
+<li><code>--sarif depfloor.sarif</code> writes a file for GitHub's Security tab, and other tools that read SARIF. The GitHub action does this with <code>security-tab: true</code>.</li>
+</ul>
 <a name="warnings"></a><h2>Warnings: what may break later</h2>
 <p>Some things work today, but not for long. depfloor lists them as warnings:</p>
 <ul>
@@ -138,7 +189,7 @@ uvx depfloor@latest test --python 3.10 --python 3.14 --at django==4.2 -- pytest 
 </tr>
 <tr>
 <td><strong>Ask an AI?</strong></td>
-<td>It may remember in which release something was added, or guess. depfloor reads the releases, and says when it is not sure. Agents can <a href="#ai">run it, too</a>.</td>
+<td>It may remember in which release something was added, or guess. depfloor reads the releases, and says when it is not sure. Agents can <a href="#ai">run it, too</a>, and <a href="#snippet">check their own code</a> with it.</td>
 </tr>
 <tr>
 <td><strong>Use a type checker?</strong></td>
@@ -146,7 +197,7 @@ uvx depfloor@latest test --python 3.10 --python 3.14 --at django==4.2 -- pytest 
 </tr>
 <tr>
 <td><strong>Use Dependabot or Renovate?</strong></td>
-<td>They propose newer versions. They do not tell you whether the oldest one that you allow still works.</td>
+<td>Do, and let depfloor <a href="#pull-requests">comment on their pull requests</a>. They propose newer versions, but do not tell you what those break in your code, or whether the oldest one that you allow still works.</td>
 </tr>
 <tr>
 <td><strong>Use vermin?</strong></td>
@@ -290,13 +341,13 @@ guard the use, or raise the bound with `uvx depfloor@latest --fix`. Exit code 2 
 <p>This writes a workflow that checks each pull request, and once a week whether new releases break anything:</p>
 <pre><code class="language-bash">uvx depfloor@latest init
 </code></pre>
-<p>Add <code>--tests</code> to run your tests with the oldest and newest versions, <code>--diff</code> to compare your library with its last release, and <code>--updates</code> to get pull requests with new versions from GitHub's Dependabot. It never overwrites a file.</p>
+<p>Add <code>--tests</code> to run your tests with the oldest and newest versions, <code>--diff</code> to compare your library with its last release, and <code>--updates</code> to get pull requests with new versions from GitHub's Dependabot, <code>--comment</code> for <a href="#pull-requests">comments on pull requests</a>, and <code>--security-tab</code> to show the results in the Security tab, which is free for public repositories. It never overwrites a file.</p>
 <p>Or add these steps to a workflow of your own:</p>
 <pre><code class="language-yaml">- uses: actions/checkout@v7
-- uses: AbideInGod/depfloor@v0.10.0
+- uses: AbideInGod/depfloor@v0.11.0
 </code></pre>
 <p>If the project is in another directory, or has several languages, say so:</p>
-<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.10.0
+<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.11.0
   with:
     path: web
     language: javascript
@@ -314,7 +365,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: AbideInGod/depfloor@v0.10.0
+      - uses: AbideInGod/depfloor@v0.11.0
         with:
           fix: true
 </code></pre>
@@ -330,7 +381,7 @@ uvx depfloor --baseline depfloor-baseline.json
 <summary><strong>Set up pre-commit</strong></summary>
 <p>Add this entry under <code>repos:</code> in <code>.pre-commit-config.yaml</code> to run depfloor with <a href="https://pre-commit.com">pre-commit</a>.</p>
 <pre><code class="language-yaml">- repo: https://github.com/AbideInGod/depfloor
-  rev: v0.10.0
+  rev: v0.11.0
   hooks:
     - id: depfloor
 </code></pre>
@@ -370,6 +421,18 @@ uvx depfloor --baseline depfloor-baseline.json
 <tr>
 <td><code>--summary FILE</code></td>
 <td>Add a table in Markdown to a file. The GitHub action does this for the page of each run.</td>
+</tr>
+<tr>
+<td><code>--html FILE</code></td>
+<td>Also write the results as a web page.</td>
+</tr>
+<tr>
+<td><code>--sarif FILE</code></td>
+<td>Also write them for GitHub's Security tab and other tools that read SARIF.</td>
+</tr>
+<tr>
+<td><code>--notes</code></td>
+<td>Show what the release notes say about what was removed. This asks GitHub and the registry.</td>
 </tr>
 <tr>
 <td><code>--all</code></td>
@@ -419,6 +482,7 @@ ignore = [&quot;lib&quot;, &quot;otherlib.new_thing&quot;]  # Package or exact s
 source = [&quot;src&quot;]                        # Directories to scan
 exclude = [&quot;src/app/_vendor/*&quot;]         # Paths to skip
 requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read your dependencies
+min-age-months = 12                     # For `depfloor age`
 </code></pre>
 <p>For JavaScript, the comment is <code>// depfloor: ignore</code>, and the settings <code>ignore</code>, <code>source</code> and <code>exclude</code> go into <code>"depfloor"</code> in <code>package.json</code>. For PHP, it is the same comment, and the settings go into <code>"depfloor"</code> in the <code>"extra"</code> section of <code>composer.json</code>. For Rust, it is the same comment, and the settings go into <code>[package.metadata.depfloor]</code> in <code>Cargo.toml</code>.</p>
 <p>The comment is the same in Go, Java and C#. In <code>go.mod</code>, it can also stand behind a requirement, to leave out the module. In Java, the settings are properties such as <code>depfloor.ignore</code>, separated by commas, in <code>pom.xml</code> or <code>gradle.properties</code>. In C#, they are the properties <code>DepfloorIgnore</code>, <code>DepfloorSource</code> and <code>DepfloorExclude</code>, separated by semicolons.</p>

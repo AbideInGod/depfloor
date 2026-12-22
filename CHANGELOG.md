@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.11.0 (2026-12-22)
+
+- `depfloor review --base REVISION` tells what the new versions in a branch break. The GitHub
+  action writes it as a comment on pull requests, with `comment: true`.
+- `depfloor safe` finds the newest version of each dependency that has everything you use.
+- `depfloor security` lists known security holes, and the lowest version that fixes them
+  without breaking your code.
+- `depfloor migrate` changes Python code to the new names of what was renamed or moved.
+- `depfloor snippet` looks for made-up packages, functions and parameters in Python, JavaScript
+  and TypeScript, such as in code that an AI wrote.
+- `depfloor age` checks that the oldest versions you allow have been out for long enough.
+- `depfloor watch` checks again whenever a file changes.
+- `depfloor view` shows the results on the whole screen, with the code of each place.
+- Names what to use instead of a name that was removed, if the package says so or has a name
+  that is almost the same.
+- `--notes` shows what the release notes say about it.
+- `--html FILE` writes a web page. `--sarif FILE` writes a file for GitHub's Security tab, and the
+  action sends it there with `security-tab: true`.
+- Reads Python projects that only have a `requirements.txt`, `Pipfile`, `environment.yml` or
+  `pixi.toml`, the lock files of Pipenv, Pixi and Conda, and Jupyter notebooks.
+- `depfloor init` has the options `--comment` and `--security-tab`.
+- AI assistants can use the new tools `check_code`, `find_safe_versions` and `check_security`.
+
 ## 0.10.0 (2026-12-22)
 
 - Checks eleven more languages: Swift, C, C++, Scala, Clojure, Elixir, Erlang, R, Julia, Lua and

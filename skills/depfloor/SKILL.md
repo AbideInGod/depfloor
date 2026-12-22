@@ -1,6 +1,6 @@
 ---
 name: depfloor
-description: Check that code works with the oldest and newest dependency versions a project allows. Use before upgrading a dependency, after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin, C#, Swift, C, C++, Scala, Clojure, Elixir, Erlang, R, Julia or Lua project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
+description: Check that code works with the oldest and newest dependency versions a project allows. Use before upgrading a dependency, after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin, C#, Swift, C, C++, Scala, Clojure, Elixir, Erlang, R, Julia or Lua project, before a release, to check that packages and functions in code you wrote exist, to find safe versions and security updates, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
 ---
 
 # depfloor
@@ -15,12 +15,14 @@ allows and compares them with what the code uses. It runs none of that code.
 uvx depfloor@latest --format json
 ```
 
-Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py`, `package.json`,
+Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py`, `requirements.txt`,
+`Pipfile`, `environment.yml`, `pixi.toml`, `package.json`,
 `composer.json`, `Cargo.toml`, `go.mod`, `pom.xml`, `build.gradle`, a `.csproj` file,
 `Package.swift`, `conanfile.txt`, `vcpkg.json`, `CMakeLists.txt`, `build.sbt`, `deps.edn`,
 `project.clj`, `mix.exs`, `rebar.config`, `DESCRIPTION`, `Project.toml` or a `.rockspec` file.
 It needs [uv](https://docs.astral.sh/uv/). In a monorepo, add `--all`. If you have the tools
-`check_project`, `check_upgrade`, `when_added` and `compare_versions` of depfloor, use those instead.
+`check_project`, `check_upgrade`, `when_added`, `check_code`, `find_safe_versions`, `check_security`
+and `compare_versions` of depfloor, use those instead.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -28,10 +30,26 @@ It needs [uv](https://docs.astral.sh/uv/). In a monorepo, add `--all`. If you ha
 | 1 | `findings` lists symbols that are missing at one end of a range |
 | 2 | The check is incomplete: read `failed` and `skipped`, and do not call it a pass |
 
+## Check code that you wrote
+
+Before you hand over Python, JavaScript or TypeScript that uses packages you are not sure about:
+
+```bash
+uvx depfloor@latest snippet code.py --path . --format json   # or - to read what is piped in
+```
+
+`problems` lists packages, functions and parameters that do not exist in the version in use, with
+what is `similar`. Correct the code. Never install a package only because code imports it: if
+depfloor calls it made up or new, tell the user.
+
 ## Before an upgrade, or when you are not sure about an API
 
 ```bash
 uvx depfloor@latest upgrade pydantic react@19 --format json   # what the project uses that is gone
+uvx depfloor@latest safe --format json                        # newest versions that break nothing
+uvx depfloor@latest security --format json                    # known holes, and safe updates
+uvx depfloor@latest migrate httpx                             # rename what was renamed; --write does it
+uvx depfloor@latest review --base origin/main                 # what this branch's new versions break
 uvx depfloor@latest when httpx "httpx.get(proxy)"             # which release added or removed it
 uvx depfloor@latest diff httpx 0.27.0 0.28.0 --format json    # all that a package changed
 uvx depfloor@latest diff --format json                        # this library since its last release
@@ -51,6 +69,7 @@ run anyway.
   bound, with `uvx depfloor@latest --fix`, or keep the bound and guard the use with a fallback.
   A higher bound can be a breaking change for the users of a library, so ask if you
   cannot tell which one the project prefers.
+- `instead` is what to use now. If `instead_is_sure` is false, look it up first.
 - `guard` is code that works with both versions, if there is a usual way.
 - `deprecated` and `unlisted` are warnings: names that will go away, and packages that are
   imported but not declared. Fix those in code that you are changing anyway, and mention the rest.

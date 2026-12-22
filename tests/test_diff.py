@@ -428,15 +428,24 @@ def test_setup(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     assert cli.main(["init", f"--path={tmp_path}"]) == 0
     assert workflow.read_text() == "mine"
     assert "kept" in capsys.readouterr().out
+    workflow.unlink()
+    assert cli.main(["init", f"--path={tmp_path}", "--comment", "--security-tab"]) == 0
+    text = workflow.read_text(encoding="utf-8")
+    assert "comment: true" in text
+    assert "pull-requests: write" in text
+    assert "security-tab: true" in text
+    assert "security-events: write" in text
 
 
 def test_setup_with_strange_names(tmp_path: Path):
-    text = workflows._workflow(tmp_path, [("it's $(x)", "python")], True, True)
+    text = workflows._workflow(tmp_path, [("it's $(x)", "python")], True, True, True, True)
     assert "path: 'it''s $(x)'" in text
     assert "all: true" in text
     assert "FOLDER: 'it''s $(x)'" in text
     with pytest.raises(ProjectError):
-        workflows._workflow(tmp_path, [("a${{ github.head_ref }}", "python")], True, False)
+        workflows._workflow(
+            tmp_path, [("a${{ github.head_ref }}", "python")], True, False, False, False
+        )
 
 
 # -- what a review found ---------------------------------------------------
