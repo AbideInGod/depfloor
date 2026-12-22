@@ -32,6 +32,13 @@ MAX_STEPS = 5_000
 SOURCE = (".py", ".pyi")
 COMPILED = (".so", ".pyd", ".pyx", ".dylib")
 
+MAX_COMPILED = 64 * 1024 * 1024  # of one compiled module, to look for names
+MAX_TOTAL_COMPILED = 256 * 1024 * 1024
+WORDS = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{2,}")
+# Cython may compress names, and these can add names that the file does not have.
+HIDES_NAMES = (b"decompress", b"__getattr__", b"import_star")
+SHARED_LIBRARY = re.compile(r"\.(?:dll|dylib|so(?:\.\d+)*)$")
+
 Path = tuple[str, ...]
 # In `attrs`: an instance of the class so far, and what `with` makes of it.
 CALL = "()"
@@ -107,6 +114,7 @@ class Module:
     stars: list[Path] = field(default_factory=list)
     type_only: set[str] = field(default_factory=set)  # bound under `if TYPE_CHECKING:`
     dynamic: bool = False
+    compiled: bytes | None = None
     patches_classes: bool = False
     patched: set[str] = field(default_factory=set)  # x in `anything.x = ...`
 
@@ -148,9 +156,26 @@ class _TooComplexError(Exception):
     """Answering takes too long, which real packages never cause."""
 
 
+class Compiled(bytes):
+    """All words in a compiled module, separated by zero bytes.
+
+    The names that it defines are among them, as Python needs them as text.
+    """
+
+
+def read_compiled(path: str, data: bytes) -> Compiled | None:
+    """None if the module might define names that cannot be found in it."""
+    stem = path.rsplit("/", 1)[-1].split(".", 1)[0]
+    if b"PyInit_" + stem.encode() not in data or any(w in data for w in HIDES_NAMES):
+        return None
+    return Compiled(b"\0".join([b"", *sorted(set(WORDS.findall(data))), b""]))
+
+
 class Package:
     def __init__(self, files: dict[str, bytes | None], complete: bool = True) -> None:
         """``files`` maps archive paths to source; ``None`` marks compiled modules.
+
+        Compiled modules can also be ``Compiled``, if their names are known.
 
         ``complete`` is false for sdists, whose build may generate more modules.
         """
@@ -158,6 +183,7 @@ class Package:
         self._sources: dict[Path, list[bytes]] = {}
         self._directories: set[Path] = set()
         self._opaque: set[Path] = set()
+        self._compiled: dict[Path, Compiled] = {}
         self._modules: dict[Path, Module] = {}
         self._steps = 0
         self._own: dict[int, set[str] | None] = {}  # see _assigned
@@ -171,6 +197,9 @@ class Package:
                 continue
             self._directories.update(name[:i] for i in range(1, len(parents) + 1))
             data = files[path]
+            if isinstance(data, Compiled):
+                self._compiled[name] = data
+                data = None
             if data is not None:
                 self._sources.setdefault(name, []).append(data)
             if data is not None and path.endswith(".py"):
@@ -195,8 +224,12 @@ class Package:
         return self._modules[name]
 
     def _parse(self, name: Path) -> Module:
+        if name in self._compiled and name in self._opaque and name not in self._directories:
+            module = Module(name, compiled=self._compiled[name])
+        else:
+            is_open = name in self._opaque or name not in self._sources
+            module = Module(name, dynamic=is_open)
         # A directory without __init__.py may be shared with other distributions.
-        module = Module(name, dynamic=name in self._opaque or name not in self._sources)
         for data in self._sources.get(name, []):
             try:
                 with warnings.catch_warnings():
@@ -236,6 +269,13 @@ class Package:
             return State.EXISTS, starred[0] if certain else None
         if self.has_module(submodule):
             return State.EXISTS, self.module(submodule)
+        if module.compiled is not None:
+            word = name.encode()
+            if b"\0" + word + b"\0" in module.compiled:
+                return State.EXISTS, None  # If it is not a name, nothing depends on it.
+            # Names may be joined to other text, and short ones to anything.
+            unclear_star |= word in module.compiled or len(word) < 4 or not name.isascii()
+            unclear_star |= self._is_set_somewhere(name)
         unknown = module.dynamic or unclear_star or name in module.type_only
         unknown |= self._is_patched(module.name, name)
         # The build of an sdist may generate the module that seems to be missing.
@@ -919,14 +959,33 @@ class _Files:
 
 def _read_zip(data: bytes) -> dict[str, bytes | None]:
     found = _Files()
+    compiled = 0
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            # Modules may get names from libraries, except from those of other projects.
+            libraries = any(
+                SHARED_LIBRARY.search(n) and not re.search(r"\.(?:libs|dylibs)/", n)
+                for n in archive.namelist()
+                if not re.search(r"\.(?:cpython-|cp|abi3|pypy)[^/]*$", n)
+            )
             for info in archive.infolist():
+                compiled += info.file_size if info.filename.endswith((".so", ".pyd")) else 0
                 # The other methods cannot be unpacked in bounded steps.
                 known = info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                 if found.wants_data(info.filename, info.file_size) and known:
                     with archive.open(info) as handle:
                         found.add(info.filename, handle.read(info.file_size))
+                elif (
+                    info.filename.endswith((".so", ".pyd"))
+                    and known
+                    and not libraries
+                    and info.file_size <= MAX_COMPILED
+                    and compiled <= MAX_TOTAL_COMPILED
+                ):
+                    with archive.open(info) as handle:
+                        words = read_compiled(info.filename, handle.read(info.file_size))
+                    if words is not None:
+                        found.add(info.filename, words)
     except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError, ValueError) as exc:
         raise ArchiveError(f"unreadable archive: {exc}") from exc
     return found.files
