@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (2026-12-21)
+
+- Checks PHP projects: classes, functions, class constants, static methods and named
+  arguments from Composer packages, against the releases that `composer.json` allows.
+  `--fix` works there, too.
+
 ## 0.4.1 (2026-12-21)
 
 - Says which names it is not sure about, instead of only "no problems found".

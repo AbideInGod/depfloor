@@ -1,11 +1,11 @@
 <h1 align="center">depfloor</h1>
 
-<p align="center"><strong>Find Python, JavaScript and Rust APIs your dependency versions don't support.</strong></p>
+<p align="center"><strong>Find Python, JavaScript, PHP and Rust APIs your dependency versions don't support.</strong></p>
 
 <p align="center"><img src="https://raw.githubusercontent.com/AbideInGod/depfloor/main/docs/demo.gif" alt="A terminal: depfloor finds two APIs that are newer than the declared versions, and uvx depfloor --fix raises them" width="820"></p>
 
 <p align="center">
-  <code>Python</code> &nbsp; <code>JavaScript</code> &nbsp; <code>TypeScript</code> &nbsp; <code>Rust</code> &nbsp; <code>Static analysis</code> &nbsp; <code>MIT</code>
+  <code>Python</code> &nbsp; <code>JavaScript</code> &nbsp; <code>TypeScript</code> &nbsp; <code>PHP</code> &nbsp; <code>Rust</code> &nbsp; <code>Static analysis</code> &nbsp; <code>MIT</code>
 </p>
 
 <p align="center">
@@ -13,6 +13,7 @@
   <a href="#example">Example</a> &middot;
   <a href="#why">Why not just…</a> &middot;
   <a href="#javascript">JavaScript</a> &middot;
+  <a href="#php">PHP</a> &middot;
   <a href="#rust">Rust</a> &middot;
   <a href="#ai">Coding agents</a> &middot;
   <a href="#configuration">Configuration</a> &middot;
@@ -31,8 +32,9 @@
 <p>Just want to see it work? Try it on an example with a mistake in it:</p>
 <pre><code class="language-bash">git clone --depth 1 https://github.com/AbideInGod/depfloor
 uvx depfloor depfloor/examples/javascript
+uvx depfloor depfloor/examples/php
 </code></pre>
-<p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript or Rust.</p>
+<p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP or Rust.</p>
 <p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, or <code>Cargo.toml</code>.</p>
 <a name="example"></a><h2>Example</h2>
 <p>Litestar 2.25.0 declared <code>anyio&gt;=3</code> but imported <code>anyio.Path</code>. Tests on the latest AnyIO can pass while users on 3.0.0 get an import error. Here is one of the 31 findings from that scan.</p>
@@ -120,6 +122,12 @@ Raise these lower bounds, or guard the newer API:
 </code></pre>
 <p>It also checks the options in calls such as <code>lib.connect({ timeout: 5 })</code>, if it can prove which ones the function reads. Often it cannot, and then it lists them as names that it is not sure about.</p>
 <p>It reads <code>dependencies</code>, <code>peerDependencies</code> and <code>optionalDependencies</code>. In a monorepo, run it in the directory of each package. Use <code>--language</code> if a directory has both kinds of projects.</p>
+<a name="php"></a><h2>PHP</h2>
+<p>In a directory with a <code>composer.json</code>, depfloor checks the classes, functions, class constants, static methods and named arguments you use from Composer packages. The example in <code>examples/php</code> declares <code>"monolog/monolog": "^2.0"</code>:</p>
+<pre><code class="language-text">Monolog\Handler\SymfonyMailerHandler does not exist in monolog/monolog 2.0.0, which `^2.0` allows; added in 2.6.0
+    src/Mail.php:11:20
+</code></pre>
+<p>It reads the packages in <code>require</code> and the source in <code>autoload</code>. PHP code often asks <code>class_exists()</code> or <code>method_exists()</code> and then uses what is there, so depfloor says nothing about a package in files and classes that depend on such a question, and nothing about any package in a file that asks for a <code>VERSION</code>. It does not check method calls such as <code>$x-&gt;method()</code>, types, or PHP's own functions.</p>
 <a name="rust"></a><h2>Rust</h2>
 <p>In a directory with a <code>Cargo.toml</code>, depfloor checks the paths you use from crates: modules, items, macros, enum variants and functions such as <code>Type::new</code>. egui 0.38.1, for example, declares <code>profiling = "1.0"</code>:</p>
 <pre><code class="language-text">profiling::function_scope does not exist in profiling 1.0.0, which `1.0` allows; added in 1.0.16
@@ -145,14 +153,14 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 <summary><strong>Set up GitHub Actions</strong></summary>
 <p>Add these steps to a workflow job to see findings on pull requests.</p>
 <pre><code class="language-yaml">- uses: actions/checkout@v7
-- uses: AbideInGod/depfloor@v0.4.1
+- uses: AbideInGod/depfloor@v0.5.0
 </code></pre>
 </details>
 <details>
 <summary><strong>Set up pre-commit</strong></summary>
 <p>Add this entry under <code>repos:</code> in <code>.pre-commit-config.yaml</code> to run depfloor with <a href="https://pre-commit.com">pre-commit</a>.</p>
 <pre><code class="language-yaml">- repo: https://github.com/AbideInGod/depfloor
-  rev: v0.4.1
+  rev: v0.5.0
   hooks:
     - id: depfloor
 </code></pre>
@@ -179,7 +187,7 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 </tr>
 <tr>
 <td><code>--language NAME</code></td>
-<td>Check <code>python</code>, <code>javascript</code>, <code>rust</code> or <code>lolcode</code>, if a directory has more than one.</td>
+<td>Check <code>python</code>, <code>javascript</code>, <code>php</code>, <code>rust</code> or <code>lolcode</code>, if a directory has more than one.</td>
 </tr>
 <tr>
 <td><code>--between</code></td>
@@ -222,7 +230,7 @@ source = [&quot;src&quot;]                        # Directories to scan
 exclude = [&quot;src/app/_vendor/*&quot;]         # Paths to skip
 requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read your dependencies
 </code></pre>
-<p>For JavaScript, the comment is <code>// depfloor: ignore</code>, and the settings <code>ignore</code>, <code>source</code> and <code>exclude</code> go into <code>"depfloor"</code> in <code>package.json</code>. For Rust, it is the same comment, and the settings go into <code>[package.metadata.depfloor]</code> in <code>Cargo.toml</code>.</p>
+<p>For JavaScript, the comment is <code>// depfloor: ignore</code>, and the settings <code>ignore</code>, <code>source</code> and <code>exclude</code> go into <code>"depfloor"</code> in <code>package.json</code>. For PHP, it is the same comment, and the settings go into <code>"depfloor"</code> in the <code>"extra"</code> section of <code>composer.json</code>. For Rust, it is the same comment, and the settings go into <code>[package.metadata.depfloor]</code> in <code>Cargo.toml</code>.</p>
 <p>By default, depfloor looks in <code>src/</code> or the package named after your project.</p>
 </details>
 <a name="accuracy"></a><h2>Accuracy</h2>
@@ -257,6 +265,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 <p>The rules were improved while looking at these packages, so expect more misses with others. On 22 further packages, the benchmark confirmed 4 findings, contradicted none, and counted 17 as missed. Most cases that Python could not verify are attributes of objects, which the benchmark cannot create.</p>
 <p>For JavaScript, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/javascript.py">another benchmark</a> asks Node.js about every name that an old and the newest release of 44 npm packages export (3 of them would not load). It confirmed 1,112 changes and counted 688 as missed, mostly in CommonJS packages, where any code can add exports and depfloor is careful. It also counts 6 as false, all about default exports: there, depfloor was unsure about one of the two releases, so it would not have reported them. On 50 further packages, the same script counted 702 confirmed, 312 missed and 5 false, for the same reason. We looked at some of those while improving the rules, too, so expect more misses elsewhere.</p>
 <p>For Rust, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/rust.py">a third benchmark</a> asks about 34,313 public names that docs.rs lists for the newest releases of 115 crates. depfloor found 85% of them, was unsure about 15%, and called none missing. This shows that it does not deny what exists. It does not measure how many changes between releases it misses.</p>
+<p>For PHP, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/php.py">a fourth benchmark</a> asks about every name that an independent parser finds in an old and the newest release of 58 Composer packages. Of 270,054 names, depfloor found 99.8%, was unsure about 415, and called none missing. Of 103,304 names that only one of the two releases has, it called 72% missing from the other and was unsure about 25%; the rest are still there in another way, such as through a parent class. In 121 PHP packages it reported three problems. We checked them by hand: all three names really are missing at the lower bound.</p>
 <p>Some older releases could no longer be imported on the Python version used for verification. Unverified cases count as neither successes nor failures.</p>
 <p><strong>A clean scan cannot guarantee compatibility.</strong> An API can change behavior without changing its name.</p>
 <details>
@@ -265,6 +274,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 <li>Methods of objects that come from somewhere else, such as a parameter without a type.</li>
 <li>Many names in compiled modules, and names created at runtime.</li>
 <li>In JavaScript: most options, properties of objects, types, many names in CommonJS packages, and imports after unusual text in JSX.</li>
+<li>In PHP: methods of objects, types, attributes, and everything about a package in files that ask which version it is.</li>
 <li>In Rust: methods of values, signatures, and what macros of other crates create.</li>
 <li>Dependencies without a lower bound, which depfloor lists as skipped.</li>
 <li>Dependencies that a <code>setup.py</code> computes. depfloor reports an error or lists them as skipped.</li>

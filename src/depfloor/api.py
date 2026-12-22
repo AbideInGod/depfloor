@@ -1097,6 +1097,23 @@ class _Files:
         self.files[path] = data
 
 
+def read_zip(
+    data: bytes, source: tuple[str, ...], limit: int = MAX_TOTAL_SOURCE
+) -> dict[str, bytes | None]:
+    """The content of the files that end with ``source``."""
+    found = _Files(source, source, limit)
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in archive.infolist():
+                known = info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                if found.wants_data(info.filename, info.file_size) and known:
+                    with archive.open(info) as handle:
+                        found.add(info.filename, handle.read(info.file_size))
+    except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError, ValueError) as exc:
+        raise ArchiveError(f"unreadable archive: {exc}") from exc
+    return found.files
+
+
 def _read_zip(data: bytes) -> dict[str, bytes | None]:
     found = _Files()
     compiled = 0

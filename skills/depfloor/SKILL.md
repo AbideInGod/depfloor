@@ -1,6 +1,6 @@
 ---
 name: depfloor
-description: Check that code works with the oldest and newest dependency versions a project allows. Use after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript or Rust project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
+description: Check that code works with the oldest and newest dependency versions a project allows. Use after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript, PHP or Rust project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
 ---
 
 # depfloor
@@ -15,8 +15,8 @@ allows and compares them with what the code uses. It runs none of that code.
 uvx depfloor --format json
 ```
 
-Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py`, `package.json`
-or `Cargo.toml`.
+Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py`, `package.json`,
+`composer.json` or `Cargo.toml`.
 It needs [uv](https://docs.astral.sh/uv/). In a monorepo, run it once for each package.
 
 | Exit code | Meaning |

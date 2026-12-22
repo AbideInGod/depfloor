@@ -32,6 +32,12 @@ $ uv run ruff check && uv run ruff format && uv run mypy
 | `javascript/registry.py` | Lists and downloads npm releases |
 | `javascript/holders.py` | Tells whether code can add to the exports of a module |
 | `javascript/options.py` | Tells which options a function reads |
+| `php/project.py`, `version.py` | Read `composer.json`, and Composer's versions and ranges |
+| `php/tokens.py`, `names.py` | Split PHP into tokens, and resolve names in namespaces |
+| `php/usage.py` | Lists the classes, functions and members the source uses |
+| `php/declared.py`, `package.py` | Answer "does this package have this name?" |
+| `php/registry.py` | Lists and downloads Composer packages |
+| `php/check.py` | Tells which files handle several versions themselves |
 | `rust/project.py`, `registry.py` | Read `Cargo.toml`, and download crates |
 | `rust/usage.py`, `tokens.py` | List the paths the source uses from crates |
 | `rust/crate.py` | Answers "does this crate have this path?" |
@@ -39,14 +45,16 @@ $ uv run ruff check && uv run ruff format && uv run mypy
 
 ## The one rule
 
-`Package.state()`, `JsPackage.state()` and `Crate.state()` may answer `UNKNOWN` whenever they
-like, but must never answer `MISSING` for something that exists. If a change makes depfloor find more, run the
-accuracy benchmark, which installs real releases and compares:
+`Package.state()`, `JsPackage.state()`, `PhpPackage.state()` and `Crate.state()` may answer
+`UNKNOWN` whenever they like, but must never answer `MISSING` for something that exists. If a
+change makes depfloor find more, run the benchmark for that language, which reads real releases
+and compares:
 
 ```console
 $ uv run python benchmarks/accuracy.py
 $ uv run python benchmarks/javascript.py
 $ uv run python benchmarks/rust.py
+$ uv run --with tree-sitter --with tree-sitter-php python benchmarks/php.py
 ```
 
 No finding may be wrong. Try packages that are not in the lists, too: the rules were

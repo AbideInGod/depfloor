@@ -15,6 +15,10 @@ from .javascript import check as javascript_check
 from .javascript import project as javascript_project
 from .javascript.registry import DEFAULT_REGISTRY, Registry
 from .metadata import ProjectError, read_pyproject, table
+from .php import check as php_check
+from .php import project as php_project
+from .php.registry import DEFAULT_REGISTRY as DEFAULT_PACKAGIST
+from .php.registry import PhpRegistry
 from .project import load_project
 from .rust import check as rust_check
 from .rust import project as rust_project
@@ -33,13 +37,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["text", "json", "github"], default="text")
     parser.add_argument(
         "--language",
-        choices=["auto", "python", "javascript", "rust", "lolcode"],
+        choices=["auto", "python", "javascript", "rust", "php", "lolcode"],
         default="auto",
         help="what to check if the directory has several kinds of projects (default: the first)",
     )
     parser.add_argument(
         "--index-url",
-        help=f"another index or registry (default: {DEFAULT_INDEX}, npm's or crates.io's)",
+        help="another index or registry "
+        f"(default: {DEFAULT_INDEX}, npm's, crates.io's or Packagist's)",
     )
     parser.add_argument(
         "--no-locate",
@@ -87,9 +92,12 @@ def _language(root: Path) -> str:
         # Without dependencies of its own, it may only configure tools.
         content = read_pyproject(root)
         has_project = "project" in content or "poetry" in table(content, "tool")
-        others = any((root / name).is_file() for name in ("package.json", "Cargo.toml"))
+        manifests = ("package.json", "Cargo.toml", "composer.json")
+        others = any((root / name).is_file() for name in manifests)
         if has_project or not others:
             return "python"
+    if (root / "composer.json").is_file():
+        return "php"  # Its package.json is usually for the frontend.
     if (root / "package.json").is_file():
         return "javascript"
     if (root / "Cargo.toml").is_file():
@@ -107,6 +115,12 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
             raise ProjectError('no source files found; set "depfloor": {"source": [...]}')
         registry = Registry(args.index_url or DEFAULT_REGISTRY)
         return javascript_check.check(js_project, registry, locate, args.between)
+    if language == "php":
+        php = php_project.load_project(root)
+        if not php.sources:
+            raise ProjectError('no source files found; set "source" in "extra.depfloor"')
+        packagist = PhpRegistry(args.index_url or DEFAULT_PACKAGIST)
+        return php_check.check(php, packagist, locate, args.between)
     if language == "rust":
         crate = rust_project.load_project(root)
         if not crate.sources:

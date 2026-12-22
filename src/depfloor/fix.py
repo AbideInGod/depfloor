@@ -26,6 +26,8 @@ from .check import Result, suggested_floors
 from .javascript.project import SECTIONS, read_manifest
 from .javascript.semver import Range, SemVer
 from .metadata import ProjectError, poetry_versions, read_metadata, read_pyproject, strings, table
+from .php import project as php_project
+from .php.version import Constraint, PhpVersion
 from .rust.project import entries, labels, read_cargo
 from .rust.registry import parse_requirement
 
@@ -69,10 +71,11 @@ def fix(root: Path, language: str, result: Result) -> tuple[list[Change], list[s
     with tempfile.TemporaryDirectory(prefix="depfloor-") as temporary:
         copy = Path(temporary) / (root.name or "project")
         copy.mkdir()
-        manifests = {"javascript": "package.json", "rust": "Cargo.toml"}
+        manifests = {"javascript": "package.json", "rust": "Cargo.toml", "php": "composer.json"}
         listed = [root / manifests[language]] if language in manifests else _python_files(root)
         files = _inside(root, listed)
-        edit = {"javascript": _edit_npm, "rust": _edit_cargo}.get(language, _edit_python)
+        edits = {"javascript": _edit_npm, "rust": _edit_cargo, "php": _edit_composer}
+        edit = edits.get(language, _edit_python)
         originals: dict[Path, bytes] = {}
         for file in files:
             originals[file] = file.read_bytes()
@@ -404,6 +407,90 @@ def _npm_options(declared: str, floor: Any, versions: list[Any]) -> list[str]:
         ]
         explicit.append(" ".join([f">={floor}", *upper]))
     return [" || ".join(short), " || ".join(explicit)] if short else []
+
+
+# -- Composer --------------------------------------------------------------
+
+
+def _composer_ranges(copy: Path) -> dict[str, str] | None:
+    try:
+        return php_project.requirements(php_project.read_manifest(copy))
+    except ProjectError:
+        return None
+
+
+def _composer_probes(*constraints: Constraint) -> Iterator[PhpVersion]:
+    """Versions around each bound, and one far in the future."""
+    yield PhpVersion((99999, 0, 0, 0))
+    for bound in (c.version for r in constraints for part in r.alternatives for c in part):
+        major, minor, patch, _ = bound.release
+        yield bound
+        yield PhpVersion(bound.release)
+        yield PhpVersion((major, minor, patch + 1, 0))
+        yield PhpVersion((major, minor + 1, 0, 0))
+        yield PhpVersion((major + 1, 0, 0, 0))
+
+
+def _edit_composer(
+    copy: Path, target: Path, name: str, floor: Any, versions: list[Any]
+) -> Iterator[Change]:
+    text = target.read_bytes().decode("utf-8")
+    current = _composer_ranges(copy)
+
+    def accepted() -> bool:
+        nonlocal current
+        edited = _composer_ranges(copy)
+        if edited is None or current is None or edited.keys() != current.keys():
+            return False
+        changed = [key for key in current if current[key] != edited[key]]
+        if [key.lower() for key in changed] != [name]:
+            return False
+        try:
+            old = Constraint.parse(current[changed[0]])
+            new = Constraint.parse(edited[changed[0]])
+        except ValueError:
+            return False
+        probes = sorted({*versions, *_composer_probes(old, new)})
+        if not _raised(old.allows, new.allows, probes, floor):
+            return False
+        current = edited
+        return True
+
+    spelled = re.escape(name).replace("/", r"\\?/")  # JSON may escape the slash.
+    declared = re.compile(rf'"{spelled}"\s*:\s*"([^"\\\n]*)"', re.IGNORECASE)
+    candidates = [
+        _Candidate(m.start(1), m.end(1), _composer_options(m[1], floor, versions))
+        for m in declared.finditer(text)
+    ]
+    yield from _edit(target, name, candidates, accepted)
+
+
+def _composer_options(declared: str, floor: Any, versions: list[Any]) -> list[str]:
+    """Alternatives below the bound go away. The others stay as they are."""
+    parts = re.split(r"(\s*\|\|?\s*)", declared)
+    kept: list[list[str]] = []
+    for part in parts[::2]:
+        try:
+            parsed = Constraint.parse(part)
+        except ValueError:
+            return []
+        allowed = [v for v in versions if parsed.allows(v)]
+        if not allowed or allowed[-1] < floor:
+            continue
+        if allowed[0] >= floor:
+            kept.append([part])
+            continue
+        options = []
+        if simple := re.fullmatch(r"(\^|~|>=)(\s*)v?[\d.]+", part.strip()):
+            options.append(f"{simple[1]}{simple[2]}{floor}")
+        options.append(LOWER.sub(lambda m: f">={m[1]}{floor}", part.strip()))
+        options.append(f"{part.strip()} >={floor}")
+        kept.append(options)
+    if not kept:
+        return []
+    separator = parts[1] if len(parts) > 1 else ""
+    longest = max(map(len, kept))
+    return [separator.join(o[min(i, len(o) - 1)] for o in kept) for i in range(longest)]
 
 
 # -- Cargo -----------------------------------------------------------------
