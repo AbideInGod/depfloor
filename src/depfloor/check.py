@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -317,7 +317,7 @@ def compare(
             if not hits and (name := _unsure(owners, symbol)):
                 unsure[symbol] = name
         # Two distributions can share a namespace; then we cannot tell who is at fault.
-        if len(hits) == 1 and sources == 1:
+        if len(hits) == 1 and sources == 1 and not _is_shared(symbol, possible, hits[0].package):
             result.findings.append(hits[0])
     result.unsure = _first_unsure(unsure, ignore)
     if between:
@@ -333,6 +333,19 @@ def compare(
     result.findings.sort(key=lambda f: (f.package, f.kind, str(f.symbol)))
     result.checked.sort()
     result.skipped.sort()
+
+
+def _is_shared(symbol: Any, possible: list[Releases], package: str) -> bool:
+    """Whether another package has the function, but it is unclear what that one accepts."""
+    if not symbol.keyword:
+        return False
+    function = replace(symbol, keyword=None)
+    return any(
+        r.package(v).state(function) is not State.MISSING
+        for r in possible
+        if r.name != package and r.owns(symbol)
+        for v in (r.versions[0], r.versions[-1])
+    )
 
 
 def _unsure(possible: list[Releases], symbol: Any) -> str | None:

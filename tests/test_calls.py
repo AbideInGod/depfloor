@@ -61,6 +61,17 @@ def test_a_missing_name_is_reported_once(run):
     assert symbols(result) == ["lib.g"]
 
 
+@pytest.mark.parametrize("call", ["f(1, 2)", "f(1, b=2)"])
+def test_another_package_may_have_the_function(run, call):
+    """Such as pandas and pandas-stubs."""
+    stubs = {"1.0": {"lib-stubs/__init__.pyi": ""}, "2.0": {"lib-stubs/__init__.pyi": ""}}
+    real = {"1.0": {"lib/__init__.py": "@deco\ndef f(a, b): pass"}}
+    old = {"1.0": {"lib/__init__.py": "def f(a, b): pass"}, "2.0": {"lib/__init__.py": ""}}
+    packages = {"lib": real, "other": old, "third": stubs}
+    result = run(f"import lib\nlib.{call}\n", packages, '"lib>=1", "other>=1"')
+    assert not result.findings
+
+
 def test_guards(run):
     code = "import lib\ntry:\n    lib.f(1, 2)\nexcept TypeError:\n    lib.f(1)\n"
     assert not run(code, both("def f(a, b=1): pass", "def f(a): pass")).findings
