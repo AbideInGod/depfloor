@@ -1,1 +1,3 @@
 * text=auto eol=lf
+*.ws -text
+*.png binary

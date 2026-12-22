@@ -29,6 +29,9 @@ def _some(versions: list[Any]) -> str:
 
 
 def _explain(finding: Finding) -> str:
+    if finding.kind == "undefined":
+        text = f"{finding.symbol} is not one of the {finding.declared} of {finding.package}"
+        return f"{text}; what it does depends on the interpreter; {finding.works} is similar"
     where = f"{finding.package} {finding.broken}"
     if finding.kind == "too-new":
         text = f"{finding.symbol} does not exist in {where}, which `{finding.declared}` allows"

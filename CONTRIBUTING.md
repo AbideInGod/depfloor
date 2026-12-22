@@ -44,7 +44,7 @@ $ uv run ruff check && uv run ruff format && uv run mypy
 | `pinned.py` | Compares the version in use with newer ones, for Go, Java and C# |
 | `golang/`, `java/`, `csharp/` | `project.py` reads the build files, `registry.py` downloads, `usage.py` lists what the source uses, and `module.py` or `package.py` answers "is it there?" |
 | `java/classfile.py`, `csharp/metadata.py` | Read compiled classes, without loading them |
-| `lolcode.py` | KTHXBYE |
+| `lolcode.py`, `whitespace.py`, `intercal.py`, `piet.py` | KTHXBYE |
 
 ## The one rule
 

@@ -151,11 +151,21 @@ Raise these lower bounds, or guard the newer API:
 </ul>
 <p>It does not check methods of objects such as <code>x.method()</code>, signatures, or private packages. It does not read Go tests and dot imports, Kotlin code, or profiles of Maven. <code>--fix</code> and <code>--between</code> do not apply.</p>
 <details>
-<summary>And LOLCODE</summary>
+<summary>And LOLCODE, Whitespace, INTERCAL and Piet</summary>
 <p>CAN HAS CHECK? depfloor tells you if a program uses something that is newer than the version it says <code>HAI</code> to.</p>
 <pre><code class="language-text">$ uvx depfloor cat.lol
 BUKKIT does not exist in LOLCODE 1.2, which `HAI 1.2` allows; added in 1.3
     cat.lol:2:16
+</code></pre>
+<p>It does the same for two more languages, if a comment says which version a program is for, and tells you the version that it needs if none does:</p>
+<ul>
+<li><strong>Whitespace</strong> (<code>.ws</code>): the commands copy and slide need 0.3. The comment is <code>Whitespace-0.2</code>, with a hyphen, as a space would be a part of the program.</li>
+<li><strong>INTERCAL</strong> (<code>.i</code>): <code>COME FROM</code>, <code>ONCE</code>, <code>MAYBE</code>, <code>CREATE</code> and others, for <code>PLEASE NOTE INTERCAL-72</code> or <code>PLEASE NOTE C-INTERCAL 0.24</code>.</li>
+</ul>
+<p>A <strong>Piet</strong> program is a picture. There, it finds colours other than Piet's 20, which each interpreter may treat differently. Name a PNG or GIF file, or use <code>--language piet</code> in a directory.</p>
+<pre><code class="language-text">$ uvx depfloor depfloor/examples/esoteric/colours.png
+#FF8800 is not one of the 20 colours of Piet; what it does depends on the interpreter; #C0C000 is similar
+    colours.png:1:33
 </code></pre>
 </details>
 <a name="ai"></a><h2>Coding agents</h2>
@@ -169,10 +179,10 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 <summary><strong>Set up GitHub Actions</strong></summary>
 <p>Add these steps to a workflow job to see findings on pull requests.</p>
 <pre><code class="language-yaml">- uses: actions/checkout@v7
-- uses: AbideInGod/depfloor@v0.6.1
+- uses: AbideInGod/depfloor@v0.7.0
 </code></pre>
 <p>If the project is in another directory, or has several languages, say so:</p>
-<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.6.1
+<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.7.0
   with:
     path: web
     language: javascript
@@ -182,7 +192,7 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 <summary><strong>Set up pre-commit</strong></summary>
 <p>Add this entry under <code>repos:</code> in <code>.pre-commit-config.yaml</code> to run depfloor with <a href="https://pre-commit.com">pre-commit</a>.</p>
 <pre><code class="language-yaml">- repo: https://github.com/AbideInGod/depfloor
-  rev: v0.6.1
+  rev: v0.7.0
   hooks:
     - id: depfloor
 </code></pre>
@@ -209,7 +219,7 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 </tr>
 <tr>
 <td><code>--language NAME</code></td>
-<td>Check <code>python</code>, <code>javascript</code>, <code>php</code>, <code>rust</code>, <code>go</code>, <code>java</code>, <code>csharp</code> or <code>lolcode</code>, if a directory has more than one.</td>
+<td>Check <code>python</code>, <code>javascript</code>, <code>php</code>, <code>rust</code>, <code>go</code>, <code>java</code>, <code>csharp</code>, <code>lolcode</code>, <code>whitespace</code>, <code>intercal</code> or <code>piet</code>, if a directory has more than one.</td>
 </tr>
 <tr>
 <td><code>--between</code></td>

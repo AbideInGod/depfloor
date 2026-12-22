@@ -31,6 +31,7 @@ class Finding:
     declared: str
     symbol: Any
     # "too-new": missing at the floor. "removed": missing at the newest.
+    # "undefined": each interpreter may do something else.
     # "gap": only missing in between. "passing": only there in between.
     kind: str
     broken: Any  # versions, as the language defines them

@@ -7,7 +7,7 @@ import io
 import sys
 from pathlib import Path
 
-from . import __version__, lolcode, report
+from . import __version__, intercal, lolcode, piet, report, whitespace
 from .check import Result, check
 from .csharp import check as csharp_check
 from .csharp import project as csharp_project
@@ -64,7 +64,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["text", "json", "github"], default="text")
     parser.add_argument(
         "--language",
-        choices=["auto", "python", "javascript", "rust", "php", "go", "java", "csharp", "lolcode"],
+        choices=[
+            *("auto", "python", "javascript", "rust", "php", "go", "java", "csharp"),
+            *("lolcode", "whitespace", "intercal", "piet"),
+        ],
         default="auto",
         help="what to check if the directory has several kinds of projects (default: the first)",
     )
@@ -111,8 +114,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _language(root: Path) -> str:
-    if root.is_file() and root.suffix in (".lol", ".lols"):
-        return "lolcode"
+    if root.is_file() and root.suffix.lower() in PROGRAMS:
+        return PROGRAMS[root.suffix.lower()]
     if root.suffix == ".csproj" or any(root.glob("*.csproj")):
         return "csharp"
     if any((root / name).is_file() for name in ("setup.py", "setup.cfg")):
@@ -137,19 +140,35 @@ def _language(root: Path) -> str:
         return "rust"
     if any(root.glob("*.sln")) or any(root.glob("*.slnx")):
         return "csharp"
-    return "lolcode" if any(root.glob("*.lol")) else "python"
+    return _esoteric(root) or "python"
 
 
+# Languages whose programs are checked one by one.
+PROGRAMS = {
+    **dict.fromkeys((".lol", ".lols"), "lolcode"),
+    ".ws": "whitespace",
+    **dict.fromkeys(intercal.SUFFIXES, "intercal"),
+    **dict.fromkeys(piet.SUFFIXES, "piet"),
+}
 MANIFESTS = (
     *("pyproject.toml", "setup.py", "setup.cfg", "package.json", "composer.json", "Cargo.toml"),
     *("go.mod", *JAVA),
 )
 
 
+def _esoteric(root: Path) -> str | None:
+    """Pictures are not taken for Piet: most are only pictures."""
+    if any(any(root.glob(pattern)) for pattern in ("*.lol", "*.lols")):
+        return "lolcode"
+    if any(root.glob("*.ws")):
+        return "whitespace"
+    return "intercal" if any(map(intercal.looks_right, root.glob("*.*i"))) else None
+
+
 def _has_project(root: Path) -> bool:
     if any((root / name).is_file() for name in MANIFESTS):
         return True
-    return any(any(root.glob(p)) for p in ("*.csproj", "*.sln", "*.slnx", "*.lol", "*.lols"))
+    return any(any(root.glob(p)) for p in ("*.csproj", "*.sln", "*.slnx")) or bool(_esoteric(root))
 
 
 def _require_project(root: Path) -> None:
@@ -173,6 +192,11 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
     locate = not args.no_locate
     if language == "lolcode":
         return lolcode.check(root)
+    if language in ("whitespace", "intercal", "piet"):
+        if args.between or args.fix:
+            raise ProjectError(f"--between and --fix do not apply to {language}")
+        checks = {"whitespace": whitespace, "intercal": intercal, "piet": piet}
+        return checks[language].check(root)  # type: ignore[no-any-return]
     if language == "javascript":
         js_project = javascript_project.load_project(root)
         if not js_project.sources:

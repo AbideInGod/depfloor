@@ -5,4 +5,4 @@
   language: python
   types: [text]
   pass_filenames: false
-  files: '(\.(py|[cm]?[jt]sx?|php|rs|go|java|cs|csproj|gradle|gradle\.kts|versions\.toml|lol)|pyproject\.toml|setup\.cfg|package\.json|composer\.json|go\.mod|pom\.xml|Directory\.Packages\.props|Cargo\.toml)$'
+  files: '(\.(py|[cm]?[jt]sx?|php|rs|go|java|cs|csproj|gradle|gradle\.kts|versions\.toml|lol|ws|i)|pyproject\.toml|setup\.cfg|package\.json|composer\.json|go\.mod|pom\.xml|Directory\.Packages\.props|Cargo\.toml)$'

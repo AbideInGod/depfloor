@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0 (2026-12-22)
+
+- PLEASE NOTE that it checks INTERCAL and Whitespace programs for features that are newer
+  than the version they are for, and Piet programs for colours that are not Piet's.
+
 ## 0.6.1 (2026-12-22)
 
 - In a directory without a project, names the directories below it that have one.
