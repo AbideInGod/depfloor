@@ -10,8 +10,8 @@ from typing import Any
 from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 
-from .api import ArchiveError, Package, Path, State, Symbol
-from .check import MAX_LOCATE, PythonReleases, last_of_each_minor
+from .api import CALL, ArchiveError, Package, Path, State, Symbol
+from .check import PythonReleases, last_of_each_minor
 from .index import DEFAULT_INDEX, Index, PackageIndexError
 from .javascript.check import NpmReleases
 from .javascript.package import JsSymbol
@@ -34,6 +34,7 @@ from .rust.registry import DEFAULT_REGISTRY as DEFAULT_CRATES
 from .rust.registry import CrateRegistry
 from .upgrade import is_stable
 
+MAX_JUDGED = 80  # releases to look at for one answer
 MAX_PROBES = 12  # releases to try at each end if some cannot be judged
 WORD = r"[^\W\d]\w*"
 PYTHON_NAME = re.compile(rf"({WORD}(?:\.{WORD})*)(?:\(({WORD})?=?\))?")
@@ -54,6 +55,8 @@ class History:
     before: Any | None = None  # the last one without it
     removed: Any | None = None  # the first release without it again
     last: Any | None = None  # the last one with it
+    # Whether nothing lies between ``before`` and ``added``, or ``last`` and ``removed``.
+    exact: bool = True
 
 
 def when(package: str, name: str, language: str, url: str | None = None) -> History:
@@ -85,13 +88,25 @@ class _Search:
         if position not in self.states:
             try:
                 package = self.releases.package(self.versions[position])
-                self.states[position] = package.state(self.symbol)
+                self.states[position] = self.ask(package)
             except (PackageIndexError, ArchiveError):
                 self.states[position] = State.UNKNOWN
         return self.states[position]
 
-    def first_known(self, positions: list[int]) -> int | None:
-        return next((p for p in positions[:MAX_PROBES] if self.state(p) is not State.UNKNOWN), None)
+    def ask(self, package: Any) -> State:
+        state: State = package.state(self.symbol)
+        symbol = self.symbol
+        if state is State.EXISTS or not isinstance(symbol, Symbol) or len(symbol.attrs) < 2:
+            return state
+        if CALL in symbol.attrs:
+            return state
+        # Methods may set it on the objects, although the class does not have it.
+        path = (*symbol.attrs[:-1], CALL, symbol.attrs[-1])
+        found: State = package.state(Symbol(symbol.module, path, symbol.keyword))
+        return found if found is State.EXISTS or state is State.MISSING else state
+
+    def first_known(self, positions: list[int], limit: int = MAX_PROBES) -> int | None:
+        return next((p for p in positions[:limit] if self.state(p) is not State.UNKNOWN), None)
 
     def run(self) -> History:
         count = len(self.versions)
@@ -124,18 +139,20 @@ class _Search:
 
     def add(self, answer: History, low: int, high: int) -> None:
         low, high = self.narrow(low, high)
+        answer.exact &= high == low + 1
         answer.before, answer.added = self.versions[low], self.versions[high]
 
     def remove(self, answer: History, low: int, high: int) -> None:
         low, high = self.narrow(low, high)
+        answer.exact &= high == low + 1
         answer.last, answer.removed = self.versions[low], self.versions[high]
 
     def narrow(self, low: int, high: int) -> tuple[int, int]:
         """Two releases that differ, with as few unclear ones between them as possible."""
         before = self.state(low)
-        for _ in range(MAX_LOCATE):
+        while high - low > 1 and len(self.states) < MAX_JUDGED:
             nearby = sorted(range(low + 1, high), key=lambda i: abs(2 * i - low - high))
-            middle = self.first_known(nearby)
+            middle = self.first_known(nearby, MAX_JUDGED - len(self.states))
             if middle is None:
                 break
             if self.state(middle) is before:

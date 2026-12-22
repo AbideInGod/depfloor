@@ -350,6 +350,8 @@ def test_default_and_members_of_functions():
         ("function R() {}; R.prototype.render = f; module.exports = R.prototype", "u"),
         ("function R() {}; R.prototype.render = f; module.exports = make(R)", "u"),
         ("function R() {}; R.prototype.render = f; R.call(exports)", "u"),
+        ("function R() {}; R.prototype.render = f; exports['__proto__'] = R.prototype", "u"),
+        ("function R() {}; R.prototype.render = f; module.exports = {__proto__: R.prototype}", "u"),
         ("function R() {}; R.prototype.render = f; exports.__proto__ = R.prototype", "u"),
         (
             "function R() {}; R.prototype.render = f; Object.setPrototypeOf(exports, R.prototype)",

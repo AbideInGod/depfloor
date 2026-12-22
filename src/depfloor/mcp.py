@@ -14,7 +14,7 @@ from typing import Any, BinaryIO
 from . import __version__, cli
 from .history import LANGUAGES
 
-PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_LINE = 1024 * 1024
 MAX_ANSWER = 200_000  # characters; assistants have to read all of it
 INSTRUCTIONS = (

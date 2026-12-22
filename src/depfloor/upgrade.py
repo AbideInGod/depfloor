@@ -16,9 +16,15 @@ from .files import read_inside
 from .metadata import ProjectError
 from .php.version import STABLE
 
-MAX_LOCK = 64 * 1024 * 1024
+MAX_LOCK = 20 * 1024 * 1024
 MAX_PARENTS = 6  # directories above the project that may have its lock file
 TOML_LOCKS = ("uv.lock", "poetry.lock", "pdm.lock", "Cargo.lock")
+LOCKS = {
+    "python": TOML_LOCKS[:3],
+    "rust": TOML_LOCKS[3:],
+    "javascript": ("package-lock.json", "npm-shrinkwrap.json"),
+    "php": ("composer.lock",),
+}
 REQUEST = re.compile(r"(@?[^@=\s]+)(?:(?:@|==)([^@=\s]+))?")
 
 
@@ -58,6 +64,12 @@ class Upgrade:
             targets[canonical(match[1])] = match[2]
         return cls(targets)
 
+    @property
+    def origin(self) -> str:
+        if self.lock:
+            return f"compared with the versions in {self.lock}"
+        return "compared with the newest versions that the project allows"
+
     def wants(self, name: str) -> bool:
         return not self.targets or canonical(name) in self.targets
 
@@ -73,21 +85,29 @@ class Upgrade:
         Raises ``ValueError`` with the reason if one of them is not known.
         """
         every = sorted(known)
-        current = self._current(name, allowed)
-        if current is None:
-            raise ValueError("no matching release")
+        current = self._current(name, allowed, every)
         if not self.wants(name):
             return [current]
         target = self._target(name, every)
+        if target is not None and target < current and self.targets.get(canonical(name)):
+            raise ValueError(f"{target} is older than {current}, which is in use")
         if target is None or target <= current:
             return [current]
         between = [v for v in every if current < v < target and is_stable(v)]
         return [current, *between, target]
 
-    def _current(self, name: str, allowed: Sequence[Any]) -> Any | None:
-        locked = {_normal(text) for text in self.locked.get(canonical(name), ())}
-        used = [v for v in allowed if _normal(_plain(v)) in locked]
-        return (used or list(allowed) or [None])[-1]
+    def _current(self, name: str, allowed: Sequence[Any], every: list[Any]) -> Any:
+        texts = self.locked.get(canonical(name), [])
+        if not texts:
+            if not allowed:
+                raise ValueError("no matching release")
+            return allowed[-1]
+        locked = {_normal(text) for text in texts}
+        # The lock file may be older than the range.
+        for versions in (allowed, every):
+            if used := [v for v in versions if _normal(_plain(v)) in locked]:
+                return used[-1]
+        raise ValueError(f"the locked version {texts[-1]} is not available")
 
     def _target(self, name: str, every: list[Any]) -> Any | None:
         wanted = self.targets.get(canonical(name))
@@ -101,9 +121,11 @@ class Upgrade:
                 return version
         start = plain + "."
         series = [v for v in every if _plain(v).startswith(start)]
-        stable = [v for v in series if is_stable(v)]
+        if not series:
+            series = [v for v in every if _plain(v) == plain]
         if not series:
             raise ValueError(f"there is no release {wanted}")
+        stable = [v for v in series if is_stable(v)]
         return (stable or series)[-1]
 
 
@@ -117,29 +139,32 @@ def _normal(text: str) -> str:
     return zeros.sub("", found.base_version) + str(found.public)[len(found.base_version) :]
 
 
-def read_lock(root: Path) -> tuple[str, dict[str, list[str]]]:
+def read_lock(root: Path, language: str) -> tuple[str, dict[str, list[str]]]:
     """The versions in the project's lock file, which may be that of a workspace above it."""
-    for folder in [root, *root.parents][: MAX_PARENTS + 1]:
-        for name in (*TOML_LOCKS, "package-lock.json", "npm-shrinkwrap.json", "composer.lock"):
+    names = LOCKS.get(language, ())
+    folders = [root, *root.parents][: MAX_PARENTS + 1]
+    top = next((i for i, folder in enumerate(folders) if (folder / ".git").exists()), 0)
+    for folder in folders[: top + 1]:
+        for name in names:
             if not (folder / name).is_file():
                 continue
-            data = read_inside(folder, name, MAX_LOCK)
             try:
-                text = data.decode("utf-8")
+                text = read_inside(folder, name, MAX_LOCK).decode("utf-8")
                 content = tomllib.loads(text) if name in TOML_LOCKS else json.loads(text)
+            except OSError as exc:
+                raise ProjectError(str(exc.strerror or exc)) from exc
             except (ValueError, RecursionError) as exc:
                 raise ProjectError(f"{name} cannot be read") from exc
-            return name, _locked(name, content)
-        if (folder / ".git").exists():
-            break
+            shown = name if folder == root else (folder / name).as_posix()
+            return shown, _locked(name, content, root.relative_to(folder).as_posix())
     return "", {}
 
 
-def _locked(name: str, content: Any) -> dict[str, list[str]]:
+def _locked(name: str, content: Any, inner: str) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
 
     def add(package: Any, version: Any) -> None:
-        if isinstance(package, str) and isinstance(version, str):
+        if isinstance(package, str) and isinstance(version, str) and len(version) < 200:
             found.setdefault(canonical(package), []).append(version)
 
     if not isinstance(content, dict):
@@ -159,11 +184,13 @@ def _locked(name: str, content: Any) -> dict[str, list[str]]:
         return found
     packages = content.get("packages")
     if isinstance(packages, dict):
-        for path, entry in packages.items():
-            # What is directly in node_modules, not the copies for other packages.
-            folder, separator, package = path.rpartition("node_modules/")
-            if separator and "node_modules/" not in folder and isinstance(entry, dict):
-                add(package, entry.get("version"))
+        # A workspace may have copies of its own. Those of other packages do not count.
+        for start in ("node_modules/", f"{inner}/node_modules/"):
+            for path, entry in packages.items():
+                package = path.removeprefix(start)
+                if package != path and "node_modules/" not in package and isinstance(entry, dict):
+                    found.pop(canonical(package), None)
+                    add(package, entry.get("version"))
         return found
     old = content.get("dependencies")
     for package, entry in old.items() if isinstance(old, dict) else ():

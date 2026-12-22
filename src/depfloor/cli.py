@@ -68,6 +68,7 @@ class NoSourcesError(ProjectError):
     pass
 
 
+PACKAGED = ("python", "javascript", "rust", "php", "go", "java", "csharp")
 JAVA = ("pom.xml", "build.gradle", "build.gradle.kts")
 
 
@@ -83,10 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["text", "json", "github"], default="text")
     parser.add_argument(
         "--language",
-        choices=[
-            *("auto", "python", "javascript", "rust", "php", "go", "java", "csharp"),
-            *("lolcode", "whitespace", "intercal", "piet"),
-        ],
+        choices=["auto", *PACKAGED, "lolcode", "whitespace", "intercal", "piet"],
         default="auto",
         help="what to check if the directory has several kinds of projects (default: the first)",
     )
@@ -114,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--all",
         action="store_true",
-        help="check every project in the directory and below it, in every language",
+        help="check every project with packages in the directory and below it",
     )
     parser.add_argument(
         "--baseline", type=Path, metavar="FILE", help="only report what is not in this file"
@@ -167,7 +165,7 @@ def _upgrade_parser() -> argparse.ArgumentParser:
         help="what to upgrade, such as pydantic or react@19 (default: every dependency)",
     )
     parser.add_argument("--path", type=Path, help="the project's directory (default: this one)")
-    _add_common(parser)
+    _add_common(parser, PACKAGED)
     parser.add_argument("--no-locate", action="store_true", help="fewer downloads")
     parser.add_argument("-v", "--verbose", action="store_true", help="list everything checked")
     return parser
@@ -181,14 +179,14 @@ def _when_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("package", help="such as httpx, react or monolog/monolog")
     parser.add_argument("name", help="such as httpx.get(proxy), useState or 'Monolog\\Logger'")
-    _add_common(parser)
+    _add_common(parser, LANGUAGES)
     return parser
 
 
-def _add_common(parser: argparse.ArgumentParser) -> None:
+def _add_common(parser: argparse.ArgumentParser, languages: tuple[str, ...]) -> None:
     keep = argparse.SUPPRESS
     parser.add_argument("--format", choices=["text", "json", "github"], default=keep)
-    parser.add_argument("--language", default=keep, help="such as python or javascript")
+    parser.add_argument("--language", choices=languages, default=keep)
     parser.add_argument("--index-url", default=keep, help="another index or registry")
 
 
@@ -383,7 +381,7 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
         if language in ("lolcode", "whitespace", "intercal", "piet"):
             raise ProjectError(f"{language} programs have no dependencies to upgrade")
         upgrade = Upgrade.parse(args.packages)
-        upgrade.lock, upgrade.locked = read_lock(root)
+        upgrade.lock, upgrade.locked = read_lock(root, language)
     if language == "lolcode":
         return lolcode.check(root)
     if language in ("whitespace", "intercal", "piet"):
@@ -415,9 +413,7 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
         maven.any_major = upgrade is not None
         java = java_project.load_project(root, maven)
         if not java.sources:
-            raise NoSourcesError(
-                "no .java files found (Kotlin is not checked); set the property depfloor.source"
-            )
+            raise NoSourcesError("no .java or .kt files found; set the property depfloor.source")
         return java_check.check(java, maven, locate, upgrade)
     if language == "csharp":
         _refuse_ranges(args)
@@ -486,16 +482,21 @@ def _exit_code(result: Result) -> int:
     if result.findings:
         return 1
     # Never let a run that checked nothing look like a pass.
-    incomplete = result.failed or result.unparsed or (result.skipped and not result.checked)
-    return 2 if incomplete else 0
+    return 2 if _is_incomplete(result) else 0
+
+
+def _is_incomplete(result: Result) -> bool:
+    if result.failed or result.unparsed or result.is_unmet:
+        return True
+    return bool(result.skipped) and not result.checked
 
 
 def _save_baseline(file: Path, results: list[Result]) -> int:
     count = save_baseline(file, results)
     print(f"saved {count} known problem{'s' * (count != 1)} in {file}")
-    broken = any(r.failed or r.unparsed for r in results)
+    broken = any(map(_is_incomplete, results))
     if broken:
-        print("depfloor: some of the check failed, so it may lack some", file=sys.stderr)
+        print("depfloor: some could not be checked, so it may lack problems", file=sys.stderr)
     return 2 if broken else 0
 
 

@@ -15,7 +15,7 @@ from packaging.version import Version
 from .api import ArchiveError, Call, Package, State, Symbol, read_sdist, read_wheel, wheel_package
 from .index import Archive, Index, PackageIndexError, TooLargeError
 from .project import Dependency, Project
-from .upgrade import Upgrade
+from .upgrade import Upgrade, canonical
 from .usage import Usage, find_flags, find_usages
 
 MAX_LOCATE = 40  # releases to look at for one finding
@@ -61,6 +61,8 @@ class Result:
     unsure: list[tuple[str, str]] = field(default_factory=list)  # packages, and names in them
     known: int = 0  # findings that a baseline hides, at least in part
     is_upgrade: bool = False  # ``checked`` has the versions in use and those to upgrade to
+    is_unmet: bool = False  # an upgrade that was asked for could not be checked
+    origin: str = ""  # where the versions in use come from
 
     def sort(
         self, loaded: Iterable[tuple[str, Releases | Exception | str | None]]
@@ -85,6 +87,9 @@ class Result:
         if upgrade is None:
             return
         self.is_upgrade = True
+        self.origin = upgrade.origin
+        unread = {canonical(name) for name, _ in self.skipped}
+        self.is_unmet = not unread.isdisjoint(upgrade.targets)
         wants = upgrade.wants
         self.checked = [entry for entry in self.checked if wants(entry[0])]
         self.skipped = [entry for entry in self.skipped if wants(entry[0])]

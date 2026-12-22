@@ -96,6 +96,7 @@ def text(result: Result, root: Path, verbose: bool = False) -> str:
     if result.unused and not result.checked and not verbose:
         lines.append(f"not imported, or only with a guard: {', '.join(result.unused)}")
     if result.is_upgrade:
+        lines.append(result.origin)
         for name, low, high in result.checked:
             if low == high:
                 lines.append(f"{name} {low} is the newest already")
@@ -123,9 +124,12 @@ REGISTRIES = {"python": "PyPI", "javascript": "npm", "rust": "crates.io", "php":
 
 def history(answer: History, language: str) -> str:
     name, package = answer.symbol, answer.package
-    # Releases that cannot be judged may lie between the two.
     added = f"added in {answer.added} ({answer.before} does not have it)"
     removed = f"removed in {answer.removed} ({answer.last} still had it)"
+    if not answer.exact:
+        # Some releases between the two cannot be judged.
+        added = f"added after {answer.before}, in {answer.added} or earlier"
+        removed = f"removed after {answer.last}, in {answer.removed} or earlier"
     match answer.kind:
         case "added":
             text = f"{name} was {added}; {package} {answer.newest} has it"
@@ -147,7 +151,7 @@ def history(answer: History, language: str) -> str:
 def history_as_json(answer: History, language: str) -> str:
     fields: dict[str, str | None] = {"language": language}
     fields |= {k: None if v is None else str(v) for k, v in vars(answer).items()}
-    return json.dumps(fields, indent=2)
+    return json.dumps({**fields, "exact": answer.exact}, indent=2)
 
 
 def fixed(changes: list[Change], left: list[str], root: Path) -> str:

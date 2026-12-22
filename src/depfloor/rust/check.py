@@ -99,5 +99,5 @@ def check(
         loaded = list(pool.map(load, dependencies))
     ready = result.sort(zip((d.label for d in dependencies), loaded, strict=True))
     compare(by_symbol, ready, result, project.ignore, locate, between)
-    result.is_upgrade = upgrade is not None
+    result.only(upgrade)
     return result

@@ -423,6 +423,8 @@ class Package:
                 if problem is None:
                     return State.UNKNOWN
                 return State.MISSING if problem else State.EXISTS
+            if self._may_be_replaced(symbol, resolved):
+                return State.UNKNOWN
             return self._accepts(resolved, symbol.keyword)
         except (_TooComplexError, RecursionError):
             return State.UNKNOWN
@@ -441,6 +443,8 @@ class Package:
     def _refuses(self, symbol: Symbol, resolved: Resolved, call: Call) -> str | None:
         """What is wrong with the call: nothing (""), or None if that is unclear."""
         bound = False
+        if self._may_be_replaced(symbol, resolved):
+            return None
         if isinstance(resolved, ClassRef):
             if not self._is_built_plainly(resolved):
                 return None
@@ -449,6 +453,8 @@ class Package:
             parent = Symbol(symbol.module, symbol.attrs[:-1])
             bound = isinstance(self._resolve(parent)[1], InstanceRef)
         if not isinstance(resolved, FunctionRef):
+            return None
+        if any(map(self._is_set_somewhere, {resolved.node.name, *symbol.attrs[-1:]})):
             return None
         for decorator in resolved.node.decorator_list:
             match dotted(decorator):
@@ -459,6 +465,29 @@ class Package:
                 case _:
                     return None
         return _mismatch(resolved.node.args, call, bound)
+
+    def _may_be_replaced(self, symbol: Symbol, resolved: Resolved) -> bool:
+        """Whether something else may be called than the function that the source defines."""
+        if isinstance(resolved, (ClassRef, FunctionRef)) and resolved.module.dynamic:
+            return True
+        owner = resolved if isinstance(resolved, ClassRef) else None
+        if owner is None and symbol.attrs:
+            parent = self._resolve(Symbol(symbol.module, symbol.attrs[:-1]))[1]
+            if isinstance(parent, InstanceRef):
+                owner = parent.of
+                if self._defines(owner, "__getattribute__"):
+                    return True
+            elif isinstance(parent, ClassRef):
+                owner = parent
+        # A base class can change each class that is made from it.
+        return owner is not None and self._defines(owner, "__init_subclass__")
+
+    def _defines(self, ref: ClassRef, name: str) -> bool:
+        """Whether the source of the class, or of one above it, has a method of this name."""
+        self._spend()
+        if any(isinstance(s, ast.FunctionDef) and s.name == name for s in ref.node.body):
+            return True
+        return any(isinstance(b, ClassRef) and self._defines(b, name) for b in self._bases(ref))
 
     def _is_built_plainly(self, ref: ClassRef) -> bool:
         """Whether calling the class only passes the arguments to ``__init__``."""

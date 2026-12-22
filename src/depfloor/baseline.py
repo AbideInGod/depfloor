@@ -10,7 +10,7 @@ from .check import Finding, Result
 from .files import MAX_MANIFEST, read_source
 from .metadata import ProjectError
 
-Key = tuple[str, str, str, str]  # package, symbol, kind and the file
+Key = tuple[str, str, str, str, str]  # package, symbol, kind, reason and the file
 
 
 def _place(path: Path, folder: Path) -> str:
@@ -22,7 +22,7 @@ def _place(path: Path, folder: Path) -> str:
 
 
 def _key(finding: Finding, path: Path, folder: Path) -> Key:
-    return finding.package, str(finding.symbol), finding.kind, _place(path, folder)
+    return finding.package, str(finding.symbol), finding.kind, finding.reason, _place(path, folder)
 
 
 def save(file: Path, results: list[Result]) -> int:
@@ -33,15 +33,23 @@ def save(file: Path, results: list[Result]) -> int:
         for finding in result.findings
         for usage in finding.usages
     }
-    grouped: dict[tuple[str, str, str], list[str]] = defaultdict(list)
-    for package, symbol, kind, path in sorted(keys):
-        grouped[package, symbol, kind].append(path)
+    grouped: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
+    for *group, path in sorted(keys):
+        package, symbol, kind, reason = group
+        grouped[package, symbol, kind, reason].append(path)
     entries = [
-        {"package": package, "symbol": symbol, "kind": kind, "files": files}
-        for (package, symbol, kind), files in grouped.items()
+        {
+            **{"package": package, "symbol": symbol, "kind": kind},
+            **({"reason": reason} if reason else {}),
+            "files": files,
+        }
+        for (package, symbol, kind, reason), files in grouped.items()
     ]
     content = json.dumps({"version": 1, "known": entries}, indent=2, ensure_ascii=False)
-    file.write_text(content + "\n", encoding="utf-8", newline="\n")
+    try:
+        file.write_text(content + "\n", encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise ProjectError(f"cannot write {file.name}: {exc.strerror or exc}") from exc
     return len(entries)
 
 
@@ -51,7 +59,11 @@ def load(file: Path) -> set[Key]:
         if content["version"] != 1:
             raise ProjectError(f"{file.name} is from another version of depfloor")
         return {
-            (str(entry["package"]), str(entry["symbol"]), str(entry["kind"]), str(path))
+            (
+                *(str(entry[key]) for key in ("package", "symbol", "kind")),
+                str(entry.get("reason", "")),
+                str(path),
+            )
             for entry in content["known"]
             for path in entry["files"]
         }

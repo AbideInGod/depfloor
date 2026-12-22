@@ -23,6 +23,13 @@ def both(old: str, new: str) -> dict:
         ("def f(a): pass", "@deco\ndef f(a, b): pass", "f(1)", None),
         ("def f(a): pass", "def f(a, b): pass\nf = other(f)", "f(1)", None),
         ("def f(a): pass", "if x:\n def f(a): pass\nelse:\n def f(a, b): pass", "f(1)", None),
+        ("def f(a): pass", "def f(): pass\nglobals()['f'] = g", "f(1)", None),
+        ("def f(a): pass", "def f(): pass\nimport sys\nsys.modules[__name__].f = g", "f(1)", None),
+        ("class f:\n def __init__(self, a): pass",
+         "class B:\n def __init_subclass__(cls): wrap(cls)\nclass f(B):\n def __init__(self): pass",
+         "f(1)", None),
+        ("class f:\n def m(self, a): pass",
+         "class f:\n def m(self): pass\n def __getattribute__(self, n): pass", "f().m(1)", None),
         # Classes
         ("class f:\n def __init__(self, a): pass", "class f:\n def __init__(self): pass",
          "f(1)", "at most 0 positional arguments, not 1"),
@@ -70,6 +77,20 @@ def test_another_package_may_have_the_function(run, call):
     packages = {"lib": real, "other": old, "third": stubs}
     result = run(f"import lib\nlib.{call}\n", packages, '"lib>=1", "other>=1"')
     assert not result.findings
+
+
+@pytest.mark.parametrize(
+    "patch", ["lib.f = g", "lib.C.m = g", "lib.C.__init__ = g", "setattr(lib, 'f', g)\nlib.C.m = 1"]
+)
+def test_another_module_may_replace_it(run, patch):
+    old = "def f(a): pass\nclass C:\n def __init__(self, a): pass\n def m(self, a): pass"
+    new = "def f(): pass\nclass C:\n def __init__(self): pass\n def m(self): pass"
+    call = {"lib.f = g": "lib.f(1)", "lib.C.__init__ = g": "lib.C(1)"}.get(patch, "lib.C.m(x, 1)")
+    versions = {
+        v: {"lib/__init__.py": text, "lib/other.py": f"import lib\n{patch if v == '2.0' else ''}"}
+        for v, text in (("1.0", old), ("2.0", new))
+    }
+    assert not run(f"import lib\n{call}\n", {"lib": versions}).findings
 
 
 def test_guards(run):

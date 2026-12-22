@@ -244,7 +244,7 @@ class JsPackage:
                 data
                 and (
                     pattern.search(data)
-                    or (b"exports.__proto__" in data and on_prototype.search(data))
+                    or (b"__proto__" in data and on_prototype.search(data))
                 )
                 for path, data in self.files.items()
                 if path.endswith(SCRIPTS)

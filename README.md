@@ -271,7 +271,7 @@ uvx depfloor --baseline depfloor-baseline.json
 </tr>
 <tr>
 <td><code>--all</code></td>
-<td>Check every project in the directory and below it, in every language.</td>
+<td>Check every project with packages in the directory and below it.</td>
 </tr>
 <tr>
 <td><code>--baseline FILE</code></td>
