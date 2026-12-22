@@ -199,7 +199,7 @@ def uses_this(tokens: Tokens) -> bool:
     for index, token in enumerate(tokens):
         if token.kind == "sign" and token.text == "{":
             functions.append(_opens_function(tokens, index))
-            classes.append(_opens_class(tokens, index))
+            classes.append(_opens_class(tokens, index) or _makes_objects(tokens, index))
         elif token.kind == "sign" and token.text == "}" and functions:
             functions.pop()
             classes.pop()
@@ -210,9 +210,9 @@ def uses_this(tokens: Tokens) -> bool:
             after = text_at(tokens, index + 1)
             if after == "[" and text_at(tokens, closing(tokens, index + 1) + 1) in ASSIGNS:
                 return True
-            called = text_at(tokens, index - 2)
-            is_first = text_at(tokens, index - 1) == "(" and after == ","
-            if is_first and called not in ("call", "apply", "bind"):
+            before, called = text_at(tokens, index - 1), text_at(tokens, index - 2)
+            is_plain = before == "(" and called in ("call", "apply", "bind", "if", "return")
+            if before in ("(", ",") and after in (",", ")") and not is_plain:
                 return True  # Object.assign(this, ...)
         elif token.kind == "name" and token.text == "this" and not any(functions):
             before, after = text_at(tokens, index - 1), text_at(tokens, index + 1)
@@ -235,6 +235,26 @@ def uses_this(tokens: Tokens) -> bool:
 def _opens_class(tokens: Tokens, index: int) -> bool:
     """Whether this is the brace of ``class A {`` or ``class A extends B {``."""
     return "class" in (text_at(tokens, i) for i in range(index - 6, index))
+
+
+def _makes_objects(tokens: Tokens, index: int) -> bool:
+    """Whether this opens a constructor, such as ``function Client() {``, or a method of one.
+
+    There, ``this`` is a new object and not the module.
+    """
+    start = tokens.opening.get(index - 1)
+    if start is None or text_at(tokens, index - 1) != ")":
+        return False
+    name = text_at(tokens, start - 1)
+    function = start - 1 if name == "function" else start - 2
+    if text_at(tokens, function) != "function":
+        return False
+    if name != "function" and name[:1].isupper():
+        return True
+    if text_at(tokens, function - 1) != "=":
+        return False
+    assigned = [text_at(tokens, i) for i in range(function - 6, function - 1)]
+    return "prototype" in assigned or assigned[-1][:1].isupper()
 
 
 def _opens_function(tokens: Tokens, index: int) -> bool:

@@ -16,7 +16,7 @@ from typing import Any
 
 from ..api import State
 from .commonjs import read_commonjs
-from .holders import changes, changes_unnamed
+from .holders import changes, changes_unnamed, uses_this
 from .options import Functions
 from .tokens import Tokens, closing, names_in_braces, tokenize
 
@@ -63,6 +63,10 @@ UNNAMED = re.compile(
     rb"""\brequire\(\s*[^"'\s)] | \bimport\(\s*[^"'\s)] | require\.(?:cache|context|main)
     | module\.(?:parent|children|constructor) | createRequire | _load\b""",
     re.VERBOSE,
+)
+# exports.name = require("./file"), but classes are called with `new`
+PASSED_ON = re.compile(
+    rb"""(?:\bexports\.|\b\w+\.|[{,]\s*)[a-z_$][\w$]*\s*[=:]\s*require\(\s*["'](\.{1,2}/[^"'\n]*)["']"""
 )
 PATHS = re.compile(rb"""["'](\.{1,2}(?:/[^"'\n]*)?)["']""")
 # In bundles, "exports" may belong to a module inside.
@@ -207,7 +211,7 @@ class JsPackage:
         """Whether something like ``this.name = ...`` is there; ``this`` may be the module."""
         if name not in self._set_on_objects:
             word = re.escape(name.encode())
-            pattern = re.compile(rb"(?<!\bexports)\.%b\s*=(?!=)" % word)
+            pattern = re.compile(rb"(?<!\bexports)\.%b\s*(?:\|\||&&|\?\?)?=(?!=)" % word)
             self._set_on_objects[name] = any(
                 data and pattern.search(data)
                 for path, data in self.files.items()
@@ -319,7 +323,7 @@ class JsPackage:
             found.unsure |= file.unsure
             found.complete &= file.complete
             if not file.is_module and not file.annotated and found.complete:
-                found.complete = not self._is_changed(path)
+                found.complete = not self._is_changed(path) and not self._gets_this(path)
             for star in file.stars:
                 target = None
                 if star.startswith("."):
@@ -332,6 +336,19 @@ class JsPackage:
                 else:
                     found.foreign.add(star)
         return found
+
+    def _gets_this(self, path: str) -> bool:
+        """Whether functions of other files, exported by this one, may add to ``this``."""
+        for found in PASSED_ON.finditer(self.files.get(path) or b""):
+            target = self._resolve(_join(path, found[1].decode("utf-8", "replace")))
+            if not target or not target.endswith(SCRIPTS) or b"this" not in (
+                self.files.get(target) or b""
+            ):  # fmt: skip
+                continue
+            tokens = self._tokenize(target)
+            if tokens is None or uses_this(tokens):
+                return True
+        return False
 
     def _is_changed(self, path: str) -> bool:
         """Whether another file may add to what a CommonJS module exports."""

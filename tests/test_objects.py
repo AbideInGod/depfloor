@@ -120,6 +120,7 @@ SETS = "def fill(o, d):\n    for k in d: setattr(o, k, d[k])\n"
         f"def _setup(self): self.b = 1\n{OLD}    def more(self): _setup(self)\n",
         f"import ext\n{OLD}    def more(self): ext.fill([self])\n",
         "def _init(self): self.b = 1\nclass Client:\n    __init__ = _init\n",
+        "class Client: pass\ndef f(g): setattr(g(1), 'b', 1)\n",
         "class Client:\n    @wrapped\n    def __init__(self): pass\n",
     ],
 )

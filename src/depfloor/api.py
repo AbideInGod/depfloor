@@ -38,6 +38,18 @@ WORDS = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{2,}")
 # Cython may compress names, and these can add names that the file does not have.
 # The modules of mypyc only load others, which have the names.
 HIDES_NAMES = (b"decompress", b"__getattr__", b"import_star", b"__mypyc")
+# Attributes whose names are not written out, set on any object.
+COMPUTED = re.compile(
+    rb"""\bsetattr\(\s*(?!self\b|cls\b)[^,()\n]{1,100},\s*(?!["'])
+    | (?<!\bself)\.__dict__\s*(?:\.\s*update\b|\[|\|?=(?!=))
+    | \bvars\((?!\s*self\b)[^()\n]{1,100}\)\s*(?:\.\s*update\b|\[)""",
+    re.VERBOSE,
+)
+# Attributes set on anything but `self`, and what setattr() is given.
+SET_NAMES = re.compile(rb"(?<!\bself)(?<!\bcls)\.([^\W\d]\w*)(?=\s*(?:=(?!=)|:[^=\n]{0,200}=|,))")
+SETATTR = re.compile(rb"setattr\((?=([^\n]{0,300}))")
+QUOTED = re.compile(rb"[\"']([^\W\d]\w*)(?=[\"'])")
+READS_CLASSES = {b"isinstance", b"issubclass", b"super", b"cast"}
 REEXPORTS = re.compile(  # __all__ of some other module, or of this one, changes
     rb"""\.__all__\s*(?:\.\s*(?:append|extend|insert|remove)\b | \+?=(?!=) | \[)
     | ["']__all__["']\s*\]""",
@@ -103,6 +115,12 @@ PLAIN_DECORATORS = {
     (("functools",), "total_ordering"),
 }  # fmt: skip
 DATACLASS = (("dataclasses",), "dataclass")
+# Decorators whose functions do not touch `self`.
+PLAIN_WRAPPERS = {
+    "property", "setter", "getter", "deleter", "cached_property", "overload", "override", "final",
+    "abstractmethod", "abstractproperty", "contextmanager", "asynccontextmanager", "deprecated",
+    "lru_cache", "cache", "singledispatchmethod", "wraps", "coroutine", "no_type_check",
+}  # fmt: skip
 READS_OBJECTS = {
     "super", "isinstance", "type", "id", "repr", "str", "len", "hash", "iter", "bool", "list",
     "tuple", "hasattr", "getattr", "callable",
@@ -199,6 +217,9 @@ class Package:
         self._modules: dict[Path, Module] = {}
         self._steps = 0
         self._changes_exports: bool | None = None
+        self._sets_computed: bool | None = None
+        self._set_names: set[bytes] | None = None
+        self._given: dict[str, bool] = {}
         self._own: dict[int, set[str] | None] = {}  # see _assigned
         real = set()
         # .py before .pyi, so that real definitions are seen first.
@@ -227,6 +248,30 @@ class Package:
         self.regular = {n[0] for n in found & self._directories if len(n) == 1}
 
     # -- modules -----------------------------------------------------------
+
+    @property
+    def sets_computed(self) -> bool:
+        """Whether any code sets attributes on objects without spelling out their names."""
+        if self._sets_computed is None:
+            every = (source for sources in self._sources.values() for source in sources)
+            self._sets_computed = any(COMPUTED.search(s) for s in every)
+        return self._sets_computed
+
+    def _is_given(self, name: str) -> bool:
+        """Whether code of the package passes the class to something that may add to it."""
+        if name not in self._given:
+            word = re.escape(name.encode())
+            passed = re.compile(
+                rb"(?<!\bclass )\b(\w+)\((?:[^()\n]{0,200}[,=])?\s*(?:\w+\.)?%b\s*[,)]"
+                rb"|\bin\s*[\[(][^\])]{0,500}\b%b\b" % (word, word)
+            )
+            self._given[name] = any(
+                name.encode() in source and m[1] not in READS_CLASSES
+                for sources in self._sources.values()
+                for source in sources
+                for m in passed.finditer(source)
+            )
+        return self._given[name]
 
     @property
     def changes_exports(self) -> bool:
@@ -420,6 +465,7 @@ class Package:
             or ref.module.patches_classes
             or name in ref.module.patched
             or ref.node.name in ref.module.handed_on
+            or (self.sets_computed and self._is_given(ref.node.name))
         )
         bases = [b for b in self._bases(ref) if b is not object]
         for base in bases:
@@ -458,7 +504,9 @@ class Package:
         if own is State.EXISTS or state is State.UNKNOWN:
             return own if own is State.EXISTS else state, None
         mangled = name.startswith("_") and "__" in name  # self.__x is _Client__x elsewhere
-        if own is State.UNKNOWN or mangled or self._is_set_somewhere(name):
+        if own is State.UNKNOWN or mangled or self.sets_computed:
+            return State.UNKNOWN, None
+        if self._is_set_somewhere(name):
             return State.UNKNOWN, None
         dynamic = self._class_member(ref.of, "__getattr__")[0]
         custom = self._class_member(ref.of, "__getattribute__")[1]
@@ -486,16 +534,13 @@ class Package:
 
     def _is_set_somewhere(self, name: str) -> bool:
         """Whether any code may set the attribute on an object that it was given."""
-        word = name.encode()
-        pattern = re.compile(
-            rb"(?<!\bself)(?<!\bcls)\.%b\s*(?:=(?!=)|:[^=\n]{0,200}=|,)|setattr\([^()]*[\"']%b[\"']"
-            % (re.escape(word), re.escape(word))
-        )
-        return any(
-            word in source and pattern.search(source)
-            for sources in self._sources.values()
-            for source in sources
-        )
+        if self._set_names is None:
+            self._set_names = set()
+            for source in (source for sources in self._sources.values() for source in sources):
+                self._set_names.update(SET_NAMES.findall(source))
+                for arguments in SETATTR.findall(source):
+                    self._set_names.update(QUOTED.findall(arguments))
+        return name.encode() in self._set_names or not name.isascii()
 
     def _accepts(self, resolved: Resolved, keyword: str) -> State:
         if isinstance(resolved, ClassRef):
@@ -606,11 +651,11 @@ def _assigned(ref: ClassRef) -> set[str] | None:
     for stmt in node.body:
         match stmt:
             case ast.FunctionDef() | ast.AsyncFunctionDef():
-                names = {(dotted(d) or ("",))[-1] for d in stmt.decorator_list}
+                functions = [d.func if isinstance(d, ast.Call) else d for d in stmt.decorator_list]
+                names = {(dotted(f) or ("",))[-1] for f in functions}
                 if names & {"staticmethod", "classmethod"}:
                     continue
-                wrapped = stmt.name in ("__init__", "__post_init__") and names - {"overload"}
-                if wrapped or _hands_on(stmt):
+                if names - PLAIN_WRAPPERS or _hands_on(stmt):
                     return None
             case ast.Assign(value=ast.Name(id=name)):
                 # `__init__ = _init`, with a function from elsewhere.
@@ -840,7 +885,10 @@ def _read_only_namespaces(tree: ast.Module) -> set[ast.AST]:
                 defined = functions.get(name, [])
                 if len(defined) == 1 and _only_reads_argument(defined[0]):
                     harmless.add(argument)
-            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Call() as call):
+            case ast.Assign(
+                targets=[ast.Name(id=name)],
+                value=ast.Call(func=ast.Name(id="locals" | "globals" | "vars")) as call,
+            ):
                 # `names = locals()`, and then only `names["x"]`.
                 uses = {n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name}
                 reads = {

@@ -184,7 +184,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 <p>By default, depfloor looks in <code>src/</code> or the package named after your project.</p>
 </details>
 <a name="accuracy"></a><h2>Accuracy</h2>
-<p>depfloor reports a finding only when it can establish that an API exists at one end of the range and is absent at the other. It skips uncertain cases.</p>
+<p>depfloor reports a finding only when the source of the releases shows that an API exists at one end of the range and is absent at the other. It skips cases that it recognizes as uncertain. Unusual code can still fool it, for example an old CommonJS module that passes on a function of another package which adds names to it.</p>
 <p>The <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/accuracy.py">accuracy benchmark</a> covers <strong>29 projects</strong> and <strong>23 dependency packages</strong>. The benchmark separately installs old and new releases and asks Python to verify the results.</p>
 <table>
 <thead>
@@ -196,7 +196,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 <tbody>
 <tr>
 <td>Findings confirmed by Python</td>
-<td style="text-align: right;"><strong>278</strong></td>
+<td style="text-align: right;"><strong>276</strong></td>
 </tr>
 <tr>
 <td>Incorrect findings</td>
@@ -213,7 +213,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 </tbody>
 </table>
 <p>The rules were improved while looking at these packages, so expect more misses with others. On 22 further packages, the benchmark confirmed 4 findings, contradicted none, and counted 17 as missed. Most cases that Python could not verify are attributes of objects, which the benchmark cannot create.</p>
-<p>For JavaScript, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/javascript.py">another benchmark</a> asks Node.js about every name that an old and the newest release of 44 npm packages export (3 of them would not load). It confirmed 1,043 changes and counted 757 as missed, mostly in CommonJS packages, where any code can add exports and depfloor is careful. It also counts 6 as false, all about default exports: there, depfloor was unsure about one of the two releases, so it would not have reported them. On 50 further packages, the same script counted 712 confirmed, 302 missed and 5 false, for the same reason. We looked at some of those while improving the rules, too, so expect more misses elsewhere.</p>
+<p>For JavaScript, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/javascript.py">another benchmark</a> asks Node.js about every name that an old and the newest release of 44 npm packages export (3 of them would not load). It confirmed 1,008 changes and counted 792 as missed, mostly in CommonJS packages, where any code can add exports and depfloor is careful. It also counts 6 as false, all about default exports: there, depfloor was unsure about one of the two releases, so it would not have reported them. On 50 further packages, the same script counted 702 confirmed, 312 missed and 5 false, for the same reason. We looked at some of those while improving the rules, too, so expect more misses elsewhere.</p>
 <p>For Rust, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/rust.py">a third benchmark</a> asks about 34,313 public names that docs.rs lists for the newest releases of 115 crates. depfloor found 85% of them, was unsure about 15%, and called none missing. This shows that it does not deny what exists. It does not measure how many changes between releases it misses.</p>
 <p>Some older releases could no longer be imported on the Python version used for verification. Unverified cases count as neither successes nor failures.</p>
 <p><strong>A clean scan cannot guarantee compatibility.</strong> An API can change behavior without changing its name.</p>

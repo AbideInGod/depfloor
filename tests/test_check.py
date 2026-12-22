@@ -626,3 +626,21 @@ def test_functions_may_add_to_a_class(run, call: str) -> None:
     old, new = f"class C: pass\n{call}\n", "class C:\n    def f(self): pass\n"
     versions = {"1.0": {"lib/__init__.py": old}, "2.0": {"lib/__init__.py": new}}
     assert symbols(run("import lib\nlib.C.f\n", {"lib": versions})) == []
+
+
+COMPUTES = "def add(c):\n    for k in names: setattr(c, k, 1)\n"
+
+
+@pytest.mark.parametrize("call", ["add(C)", "for c in (C,): add(c)", "x = add(C)", "add(c=C)"])
+def test_other_modules_may_add_to_a_class(run, call: str) -> None:
+    old = {
+        "lib/__init__.py": f"from .c import C\nfrom .u import add\n{call}\n",
+        "lib/c.py": "class C: pass\n",
+        "lib/u.py": COMPUTES,
+    }
+    new = {"lib/__init__.py": "class C:\n    def f(self): pass\n"}
+    versions = {"1.0": old, "2.0": new}
+    assert symbols(run("import lib\nlib.C.f\n", {"lib": versions})) == []
+    assert symbols(run("import lib\nlib.C().f\n", {"lib": versions})) == []
+    versions["1.0"] = old | {"lib/__init__.py": "from .c import C\n"}
+    assert symbols(run("import lib\nlib.C.f\n", {"lib": versions})) == ["lib.C.f"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Set
 from pathlib import Path
 
@@ -69,6 +70,7 @@ class _Finder:
         self.crates = set(crates) - declared
         self.bindings: dict[str, tuple[str, ...] | None] = {}
         imports: list[tuple[int, int]] = []
+        self.imported: list[tuple[tuple[str, ...], str]] = []
         for index, token in enumerate(self.tokens):
             if token.text == "use" and token.kind == "name" and not self._in(self.tests, index):
                 found, end = use_tree(self.tokens, index + 1)
@@ -77,9 +79,17 @@ class _Finder:
                 imports.append((index, end))
                 for full, name, position in found:
                     self._import(full, name, position)
+        # Traits are often only imported, as `D::make()` does not mention them.
+        words = Counter(self.texts)
+        self.with_traits = {
+            full[0]
+            for full, name in self.imported
+            if name in ("*", "_") or (name[:1].isupper() and words[name] == 1)
+        }
         for name in declared & self.bindings.keys():
             self.bindings[name] = None
         self._paths(imports)
+        self.usages = [u for u in self.usages if not self._may_be_of_trait(u.symbol.path)]
 
     @staticmethod
     def _in(ranges: list[tuple[int, int]], index: int) -> bool:
@@ -91,6 +101,11 @@ class _Finder:
         column = position - self.lines[line - 1] + 1
         guarded = line in self.ignored or self._in(self.guarded, index)
         self.usages.append(Usage(RustSymbol(path), self.path, line, column, guarded))
+
+    def _may_be_of_trait(self, path: tuple[str, ...]) -> bool:
+        """Whether a trait of another crate may provide ``Type::function``."""
+        is_function = len(path) > 2 and path[-2][:1].isupper() and path[-1][:1].islower()
+        return is_function and bool(self.with_traits - {path[0]})
 
     def _conditions(self) -> None:
         """Find what ``#[cfg(...)]`` applies to."""
@@ -133,6 +148,7 @@ class _Finder:
                 self.bindings[name] = None
             return
         self._record(full, index)
+        self.imported.append((full, name))
         if name not in ("*", "_"):
             known = self.bindings.setdefault(name, full)
             if known != full:

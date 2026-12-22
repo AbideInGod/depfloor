@@ -259,6 +259,9 @@ def test_nothing_else_can_add_to_these_commonjs_modules(source):
         "exports.init = function () { var self = this; self.q = 1; };",
         "exports.extend = function (o) { for (var k in o) this[k] = o[k]; };",
         "exports.extend = function (o) { Object.assign(this, o); };",
+        "exports.init = function () { addTo(this); };",
+        "exports.init = function () { addTo(1, this); };",
+        "exports.init = function () { this.q ||= 1; };",
         "var f = {}; exportAll(f); module.exports = f; function exportAll(o) { o[k] = 1; }",
         "module.parent.exports[n] = 1;",
     ],
@@ -286,6 +289,14 @@ def test_something_may_add_to_these_commonjs_modules(source):
 def test_other_files_may_add_to_a_commonjs_module(source):
     files = {"index.js": "exports.a = 1; // q", "other.js": source}
     assert states(package(files), "a", "q") == "eu"
+
+
+def test_functions_of_other_files_get_the_module_as_this():
+    files = {"index.js": "exports.extend = require('./extend'); // q"}
+    writes = "module.exports = function (o) { for (var k in o) this[k] = o[k]; };"
+    assert states(package({**files, "extend.js": writes}), "extend", "q") == "eu"
+    reads = "module.exports = function (o) { return this.a; };"
+    assert states(package({**files, "extend.js": reads}), "extend", "q") == "em"
 
 
 def test_an_object_behind_other_variables():

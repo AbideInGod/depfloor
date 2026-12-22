@@ -236,21 +236,30 @@ class Crate:
         self.is_2015 = edition in (None, "2015")
         self.root = Module((), posixpath.dirname(main), posixpath.dirname(main))
         self._load(self.root, main)
+        unclear = self._unclear_macros()
         for name, module, given in self.calls:
-            if name in PLAIN_MACROS:
+            if name in PLAIN_MACROS and name not in self.macros:
                 self.made |= given
-            elif self._is_unclear(name, set()):
+            elif name in unclear or name not in self.calls_in and name not in VALUE_MACROS:
                 module.dynamic = True
                 self.made |= given
                 self.uses_outside = True
 
-    def _is_unclear(self, name: str, seen: set[str]) -> bool:
-        """Whether a macro may make names that it is not given."""
-        if name in seen or name in PLAIN_MACROS or name in VALUE_MACROS:
-            return False
-        seen.add(name)
-        calls = self.calls_in.get(name)
-        return calls is None or any(self._is_unclear(c, seen) for c in calls)
+    def _unclear_macros(self) -> set[str]:
+        """The macros of the crate that may make names that they are not given."""
+        callers: dict[str, list[str]] = defaultdict(list)
+        for name, calls in self.calls_in.items():
+            for called in calls:
+                callers[called].append(name)
+        known = self.calls_in.keys() | ((PLAIN_MACROS | VALUE_MACROS) - self.macros)
+        unclear: set[str] = set()
+        waiting = [name for name in callers if name not in known]
+        while waiting:
+            for caller in callers[waiting.pop()]:
+                if caller not in unclear:
+                    unclear.add(caller)
+                    waiting.append(caller)
+        return unclear
 
     # -- reading -----------------------------------------------------------
 
@@ -319,12 +328,15 @@ class Crate:
     def state(self, symbol: RustSymbol) -> State:
         self._steps = 0
         try:
-            state = self._state(symbol.path[1:], 0)
-            return State.UNKNOWN if self.unsure and state is State.MISSING else state
+            return self._state(symbol.path[1:], 0)
         except (_TooComplexError, RecursionError):
             return State.UNKNOWN
 
     def _state(self, path: Path, depth: int) -> State:
+        state = self._find(path, depth)
+        return State.UNKNOWN if self.unsure and state is State.MISSING else state
+
+    def _find(self, path: Path, depth: int) -> State:
         current: Entity = self.root
         for position, name in enumerate(path):
             if isinstance(current, Module):
@@ -423,8 +435,8 @@ class Crate:
         elif path[:1] == ("self",):
             rest = path[1:]
         elif path[:1] == ("::",):
-            if not self.is_2015 or path[1] not in self.root.items:
-                return Foreign(path[1:])
+            if not self.is_2015 or (len(path) > 1 and path[1] not in self.root.items):
+                return Foreign(path[1:]) if len(path) > 1 else None
             start, rest = self.root, path[1:]
         else:
             while rest[:1] == ("super",):
@@ -519,7 +531,7 @@ class _Statement:
                 self.module, name, public, self.tokens, self.index + 2, self.path
             )
             added = self.module.items[name][-1].module
-            if added and self.has_paths:
+            if added and (self.has_paths or self.is_outside):
                 added.dynamic = True
             return end
         if text == "use":
@@ -597,7 +609,7 @@ class _Statement:
             while self._text(position + 1) == "::":
                 position += 2
             if self._text(position + 1) == "!" and self._text(position + 2) in ("{", "(", "["):
-                name = self._text(position)
+                name = _called(self.tokens, start + position)
                 self.module.macros = True
                 if name == "include":
                     self.module.dynamic = self.crate.root.dynamic = True
@@ -606,6 +618,10 @@ class _Statement:
                 if name != "cfg_if":
                     given = {t.text for t in self.tokens[opening:end] if t.kind == "name"}
                     self.crate.calls.append((name, self.module, given))
+                    for index in range(opening, end):
+                        # An attribute that the macro puts somewhere: m!(derive(X), Name)
+                        if self.tokens[index].text == "derive":
+                            self.module.dynamic |= self.tokens[index - 1].text != "["
                 before = self.crate.is_in_macro
                 self.crate.is_in_macro |= name != "cfg_if"
                 self.crate._items(self.tokens, opening + 1, end, self.module)
@@ -654,19 +670,21 @@ class _Statement:
 
     def _calls(self, start: int, end: int) -> Iterator[str]:
         """The macros, derives and attributes in the body of a macro that may make names."""
-        for index in range(start, end):
+        index = start - 1
+        while (index := index + 1) < end:
             token = self.tokens[index]
             after = self.tokens[index + 1].text if index + 1 < end else ""
             before = self.tokens[index - 1].text
             if token.kind == "name" and after == "!" and index + 2 < end:
                 if self.tokens[index + 2].text in ("(", "[", "{") and token.text != "macro_rules":
-                    yield "$" if before == "$" else token.text
+                    yield "$" if before == "$" else _called(self.tokens, index)
             elif token.text == "#" and after == "[":
                 last = min(closing(self.tokens, index + 1), end)
                 probe = _Statement(self.crate, self.tokens, index, last + 1, Module((), "", ""))
                 probe._read_attribute(self.tokens[index + 2 : last])
                 if probe.module.dynamic:
                     yield "#"
+                index = last
 
     def _visibility(self) -> bool:
         if self._text() == "crate" and self._text(1) != "::":
@@ -752,7 +770,7 @@ class _Statement:
         while index < last:  # Macros and attributes in the block, but not in functions.
             text = self.tokens[index].text
             if text == "!" and self.tokens[index - 1].kind == "name":
-                called = self.tokens[index - 1].text
+                called = _called(self.tokens, index - 1)
                 self.crate.calls.append((called, Module((), "", ""), {name}))
             elif text == "#" and "#" in self._calls(index, closing(self.tokens, index + 1) + 1):
                 self.crate.made.add(name)
@@ -773,6 +791,15 @@ class _Statement:
             if depth == 0 and token.kind == "name" and is_last and token.text != "where":
                 yield token.text
             index += 1
+
+
+def _called(tokens: Tokens, index: int) -> str:
+    """The name of the macro at ``index``, or all of its path if it is of an unknown crate."""
+    name = tokens[index].text
+    if index < 2 or tokens[index - 1].text != "::" or name in PLAIN_MACROS:
+        return name
+    head = tokens[index - 2].text
+    return name if head in STANDARD | {"crate", "self", "super"} else f"{head}::{name}"
 
 
 def _split(tokens: list[Token]) -> list[list[Token]]:

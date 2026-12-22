@@ -108,6 +108,14 @@ def state(crate: Crate, path: str) -> State:
         ("mod a; ", "a", State.MISSING),
         ("mod a { " * 60 + "}" * 60, "f", State.MISSING),
         ("{" * 3000 + "}" * 3000, "f", State.UNKNOWN),
+        ("#[outside] pub mod a { }", "a::f", State.UNKNOWN),
+        ("mod a { outside::column!(Foo); } pub use a::*;", "FooBuilder", State.UNKNOWN),
+        ("macro_rules! file { ($n:ident) => { #[derive(Builder)] struct $n; } } file!(S);",
+         "SBuilder", State.UNKNOWN),
+        ("macro_rules! m { ($a:meta, $n:ident) => { #[$a] struct $n; } } m!(derive(Builder), S);",
+         "SBuilder", State.UNKNOWN),
+        ("macro_rules! m { () => { println!(); std::vec![] } } m!();", "f", State.MISSING),
+        ("pub mod a { pub use ::*; }", "a::b", State.UNKNOWN),
         ("pub type S = Vec<u8>;", "S::b", State.UNKNOWN),
         ("#[cfg_attr(unix, path = \"b.rs\")] pub mod a { }", "a::b", State.UNKNOWN),
     ],
@@ -143,11 +151,34 @@ def test_path_attributes_start_at_the_file() -> None:
         {"src/lib.rs": '#[path = "x.rs"] mod a;', "src/x.rs": '#[path = "x.rs"] mod a;' * 2},
         {f"src/{n}.rs": f'#[path = "{n + 1}.rs"] mod a;' * 2 for n in range(40)}
         | {"src/lib.rs": '#[path = "0.rs"] mod a;'},
+        {"src/lib.rs": "outside::m!();" + "macro_rules! m { () => { #[" + "#[" * 20_000 + "] } }"},
+        {
+            "src/lib.rs": "".join(
+                f"macro_rules! m{n} {{ () => {{ m{n + 1}!{{}} }} }} m{n}!();" for n in range(3000)
+            )
+        },
         {"src/lib.rs": '"' + '\\"' * 100_000},
     ],
 )
 def test_hostile_crates_are_unknown_but_quick(files: dict[str, str]) -> None:
     assert state(make_crate(files), "f") is State.UNKNOWN
+
+
+def test_everything_of_a_2015_crate() -> None:
+    files = {
+        "Cargo.toml": b'[package]\nname = "lib"\n',
+        "src/lib.rs": b"pub mod a { pub use ::*; } pub fn b() {}",
+    }
+    crate = Crate(dict(files))
+    assert state(crate, "a::b") is State.EXISTS
+    assert state(crate, "a::c") is State.MISSING
+
+
+def test_doubts_about_other_crates_are_passed_on() -> None:
+    deep = {f"src/{n}.rs": f'#[path = "{n + 1}.rs"] pub mod a;' for n in range(60)}
+    other = make_crate({"src/lib.rs": '#[path = "0.rs"] pub mod a;', **deep})
+    crate = make_crate("pub use other::*;", '[dependencies]\nother = "1"\n', other=other)
+    assert state(crate, "f") is State.UNKNOWN
 
 
 def test_invalid_manifest() -> None:
@@ -181,13 +212,19 @@ def test_use_tree() -> None:
         ("#![cfg(test)] use lib::A;", set()),
         ("macro_rules! m { ($lib:ident) => { $lib::new(); use $lib::A; } }", set()),
         ("use ::lib::A;", {"lib::A"}),
+        ("use ::*;", set()),
+        ("use other::Make; use lib::D; fn f() { D::make(); }", {"lib::D"}),
+        ("use other::*; use lib::D; fn f() { D::make(); D::Variant; }",
+         {"lib::D", "lib::D::Variant"}),
+        ("use other::Used; use lib::D; fn f(u: Used) { D::make(); }", {"lib::D", "lib::D::make"}),
         ("// lib::A\n/* lib::B */ const X: &str = \"lib::C\";", set()),
     ],
 )  # fmt: skip
 def test_usages(tmp_path: Path, source: str, expected: set[str]) -> None:
     path = tmp_path / "a.rs"
     path.write_text(source, encoding="utf-8")
-    assert {str(u.symbol) for u in find_usages(path, {"lib"})} == expected
+    found = {str(u.symbol) for u in find_usages(path, {"lib", "other"})}
+    assert {x for x in found if x.startswith("lib")} == expected
 
 
 def test_version_conditions_and_comments_are_guards(tmp_path: Path) -> None:
