@@ -1,0 +1,85 @@
+"""Compare what a Rust project uses with both ends of each range."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+
+from ..api import ArchiveError
+from ..check import Loaded, Result, compare
+from ..index import PackageIndexError, TooLargeError
+from ..javascript.semver import SemVer
+from ..usage import Usage
+from .crate import Crate, RustSymbol
+from .project import RustDependency, RustProject
+from .registry import CrateRegistry
+from .usage import find_usages, test_files
+
+
+class CrateReleases(Loaded[SemVer, Crate]):
+    """The versions of one dependency that its declared ranges allow."""
+
+    def __init__(self, dependency: RustDependency, registry: CrateRegistry) -> None:
+        super().__init__()
+        self.name = dependency.package
+        self.declared = dependency.declared
+        self.registry = registry
+        self.crate = dependency.name
+        self.archives = registry.releases(dependency.package)
+        self.versions = sorted({v for r in dependency.ranges for v in r.filter(self.archives)})
+
+    def load(self, version: SemVer) -> Crate:
+        return self.registry.package(self.archives[version])
+
+    def may_have(self, symbol: RustSymbol) -> bool:
+        return symbol.path[0] == self.crate
+
+
+def check(
+    project: RustProject, registry: CrateRegistry, locate: bool = True, between: bool = False
+) -> Result:
+    result = Result(skipped=list(project.skipped))
+    ignored = {name.replace("-", "_") for name in project.ignore}
+    dependencies = [d for d in project.dependencies if d.name not in ignored]
+    names = {d.name for d in dependencies}
+    by_symbol: dict[RustSymbol, list[Usage]] = defaultdict(list)
+    tests = set()
+    for path in project.sources:
+        try:
+            tests |= test_files(path)
+        except (OSError, RecursionError, MemoryError):
+            continue  # Reported below.
+    for path in project.sources:
+        if tests & {path, *path.parents}:
+            continue
+        try:
+            usages = find_usages(path, names)
+        except (OSError, RecursionError, MemoryError) as exc:
+            result.unparsed.append((path, str(exc)))
+            continue
+        for usage in usages:
+            by_symbol[usage.symbol].append(usage)
+    used = {s.path[0] for s, uses in by_symbol.items() if not all(u.guarded for u in uses)}
+
+    def load(dependency: RustDependency) -> CrateReleases | Exception | str | None:
+        if dependency.name not in used:
+            return None
+        if not dependency.has_floor:
+            return "no lower bound declared"
+        try:
+            releases = CrateReleases(dependency, registry)
+            if not releases.versions:
+                return "no matching release in the registry"
+            releases.package(releases.versions[0])
+            releases.package(releases.versions[-1])
+            return releases
+        except TooLargeError as exc:
+            return str(exc)
+        except (PackageIndexError, ArchiveError) as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        loaded = list(pool.map(load, dependencies))
+    ready = result.sort(zip((d.package for d in dependencies), loaded, strict=True))
+    compare(by_symbol, ready, result, project.ignore, locate, between)
+    return result

@@ -1,0 +1,274 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from depfloor import index
+from depfloor.api import State
+from depfloor.cli import main
+from depfloor.javascript.semver import SemVer
+from depfloor.rust import registry as registry_module
+from depfloor.rust.crate import Crate, RustSymbol
+from depfloor.rust.registry import CrateRegistry, parse_requirement
+from depfloor.rust.tokens import tokenize, use_tree
+from depfloor.rust.usage import find_usages
+
+
+def make_crate(source: str | dict[str, str], manifest: str = "", **others: Crate) -> Crate:
+    files = source if isinstance(source, dict) else {"src/lib.rs": source}
+    contents = {path: text.encode() for path, text in files.items()}
+    text = '[package]\nname = "lib"\nedition = "2021"\n' + manifest
+    return Crate({"Cargo.toml": text.encode(), **contents}, lambda name, _: others.get(name))
+
+
+def state(crate: Crate, path: str) -> State:
+    return crate.state(RustSymbol(("lib", *path.split("::"))))
+
+
+@pytest.mark.parametrize(
+    ("source", "path", "expected"),
+    [
+        ("pub fn f() {}", "f", State.EXISTS),
+        ("pub fn f() {}", "g", State.MISSING),
+        ("fn f() {}", "f", State.MISSING),
+        ("pub(crate) fn f() {}", "f", State.MISSING),
+        ("pub(crate) fn f() {} pub fn g() {}", "g", State.EXISTS),
+        ("pub const unsafe extern \"C\" fn f() -> [u8; 2] { [0; 2] }", "f", State.EXISTS),
+        ("pub const A: S = S { a: 1 }; pub static mut B: u8 = 1;", "B", State.EXISTS),
+        ("pub struct S; pub struct T(u8); pub struct U<T> where T: A { a: T }", "U", State.EXISTS),
+        ("pub enum E { A(u8), #[doc = \"x\"] B { c: u8 }, C = 3 }", "E::C", State.EXISTS),
+        ("pub enum E { A(u8), B { c: u8 } }", "E::D", State.MISSING),
+        ("pub enum E { A } impl E { pub fn new() {} }", "E::new", State.EXISTS),
+        ("pub mod a { pub mod b { pub fn f() {} } }", "a::b::f", State.EXISTS),
+        ("pub mod a { pub mod b { } }", "a::b::f", State.MISSING),
+        ("mod a { pub fn f() {} } pub use a::f;", "f", State.EXISTS),
+        ("mod a { pub fn f() {} } pub use a::f;", "a", State.MISSING),
+        ("mod a { pub fn f() {} } pub use self::a::*;", "f", State.EXISTS),
+        ("mod a { pub fn f() {} } pub use crate::a::*;", "g", State.MISSING),
+        ("mod a { pub fn f() {} } use a::*;", "f", State.MISSING),
+        ("pub mod a { pub use super::b::*; } mod b { pub use super::a::*; }",
+         "a::x", State.MISSING),
+        ("mod a { pub enum E { A } } pub use a::E::{self, *};", "A", State.EXISTS),
+        ("pub use std::fmt::*;", "f", State.UNKNOWN),
+        ("pub use other::*;", "f", State.UNKNOWN),
+        ("#[macro_export] macro_rules! m { () => {} }", "m", State.EXISTS),
+        ("macro_rules! m { () => {} }", "m", State.MISSING),
+        ("macro_rules! m { ($n:ident) => { pub fn $n() {} } } m!(f);", "f", State.UNKNOWN),
+        ("macro_rules! m { ($n:ident) => { pub fn $n() {} } } m!(f);", "g", State.MISSING),
+        ("outside::m!(f);", "g", State.UNKNOWN),
+        ("include!(\"other.rs\");", "g", State.UNKNOWN),
+        ("macro_rules! m { () => { paste! {} } } m!();", "g", State.UNKNOWN),
+        ("cfg_if::cfg_if! { if #[cfg(unix)] { pub fn f() {} } }", "f", State.EXISTS),
+        ("#[outside] pub fn f() {}", "g", State.UNKNOWN),
+        ("#[derive(Debug, Clone)] pub struct S;", "T", State.MISSING),
+        ("#[derive(Builder)] pub struct S;", "SBuilder", State.UNKNOWN),
+        ("#[cfg(test)] mod a { pub fn f() {} } pub fn g() {}", "g", State.EXISTS),
+        ("pub mod a;", "a::f", State.UNKNOWN),
+        ("/* /* pub */ fn */ pub fn f<'a>(x: &'a str) { let c = '\"'; }", "f", State.EXISTS),
+        ("pub fn f() { r#\"} \" pub fn g() {}\"#; }", "g", State.MISSING),
+        ("pub fn f() { ", "g", State.UNKNOWN),
+        ("extern \"C\" { pub fn f(); }", "f", State.EXISTS),
+        ("pub trait T { fn a(); const B: u8; }", "T::a", State.EXISTS),
+        ("pub struct S; impl S { fn a() {} }", "S::b", State.MISSING),
+        ("pub struct S; impl S { fn a() {} }", "S::from", State.UNKNOWN),
+        ("pub struct S; impl outside::T for S {}", "S::b", State.UNKNOWN),
+        ("#[derive(Serialize)] pub struct S;", "S::b", State.UNKNOWN),
+        ("pub trait T {} pub struct S; impl T for S {}", "S::b", State.MISSING),
+        ("pub trait T: outside::U<u8> {} pub struct S; impl T for S {}", "S::b", State.UNKNOWN),
+        ("pub trait T: outside::U {}", "T::b", State.UNKNOWN),
+        ("pub type S = Vec<u8>;", "S::b", State.UNKNOWN),
+        ("#[cfg_attr(unix, path = \"b.rs\")] pub mod a { }", "a::b", State.UNKNOWN),
+    ],
+)  # fmt: skip
+def test_items(source: str, path: str, expected: State) -> None:
+    assert state(make_crate(source), path) is expected
+
+
+def test_module_files() -> None:
+    crate = make_crate(
+        {
+            "src/lib.rs": 'pub mod a; pub mod b; #[path = "x/y.rs"] pub mod c;',
+            "src/a.rs": "pub mod inner;",
+            "src/a/inner.rs": "pub fn f() {}",
+            "src/b/mod.rs": "pub fn f() {}",
+            "src/x/y.rs": "pub fn f() {}",
+        }
+    )
+    for path in ("a::inner::f", "b::f", "c::f"):
+        assert state(crate, path) is State.EXISTS
+        assert state(crate, f"{path}2") is State.MISSING
+
+
+def test_names_of_other_crates() -> None:
+    other = make_crate("pub fn f() {} pub mod m { pub fn g() {} }")
+    source = "pub use other::*; pub use other::m as n; pub use other;"
+    crate = make_crate(source, '[dependencies]\nother = "1"\n', other=other)
+    for path in ("f", "m::g", "n::g", "other::m::g"):
+        assert state(crate, path) is State.EXISTS
+        assert state(crate, f"{path}2") is State.MISSING
+
+
+def test_use_tree() -> None:
+    tokens = tokenize("a::{self, b::{C as D, e::*}, f}, x;")
+    found = [("::".join(path), name) for path, name, _ in use_tree(tokens, 0)[0]]
+    assert found == [("a", "a"), ("a::b::C", "D"), ("a::b::e", "*"), ("a::f", "f"), ("x", "x")]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("use lib::a::{B, c as d}; fn f() { B::new(); d::e(); }",
+         {"lib::a::B", "lib::a::c", "lib::a::B::new", "lib::a::c::e"}),
+        ("fn f(x: lib::A) { ::lib::b(); lib::c!(); }", {"lib::A", "lib::b", "lib::c"}),
+        ("fn f() { crate::lib::A; x.lib::<A>(); other::lib::B; }", set()),
+        ("mod lib { } fn f() { lib::A; }", set()),
+        ("#[cfg(test)] mod tests { use lib::A; }", set()),
+        ("#![cfg(test)] use lib::A;", set()),
+        ("// lib::A\n/* lib::B */ const X: &str = \"lib::C\";", set()),
+    ],
+)  # fmt: skip
+def test_usages(tmp_path: Path, source: str, expected: set[str]) -> None:
+    path = tmp_path / "a.rs"
+    path.write_text(source, encoding="utf-8")
+    assert {str(u.symbol) for u in find_usages(path, {"lib"})} == expected
+
+
+def test_version_conditions_and_comments_are_guards(tmp_path: Path) -> None:
+    path = tmp_path / "a.rs"
+    path.write_text(
+        "#[cfg(has_new)]\nuse lib::A;\nuse lib::B; // depfloor: ignore\n"
+        '#[cfg(feature = "x")]\nuse lib::C;\n',
+        encoding="utf-8",
+    )
+    found = {str(u.symbol): u.guarded for u in find_usages(path, {"lib"})}
+    assert found == {"lib::A": True, "lib::B": True, "lib::C": False}
+
+
+@pytest.mark.parametrize(
+    ("declared", "allowed", "refused"),
+    [
+        ("1.2", "1.9.0", "2.0.0"),
+        ("0.2", "0.2.9", "0.3.0"),
+        ("1.*", "1.9.0", "2.0.0"),
+        ("=1.2.3", "1.2.3", "1.2.4"),
+        (">= 1.2, < 1.5", "1.4.9", "1.5.0"),
+        ("~1.2", "1.2.9", "1.3.0"),
+    ],
+)
+def test_requirements(declared: str, allowed: str, refused: str) -> None:
+    parsed = parse_requirement(declared)
+    assert parsed.allows(SemVer.parse(allowed))
+    assert not parsed.allows(SemVer.parse(refused))
+
+
+@pytest.mark.parametrize("declared", ["", "1.2 1.3", "1 || 2", "banana", "1,,2"])
+def test_invalid_requirements(declared: str) -> None:
+    with pytest.raises(ValueError):
+        parse_requirement(declared)
+
+
+@pytest.fixture
+def crates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project that needs lib 1.1, and a registry with 1.0.0, 1.1.0 and a yanked 1.2.0."""
+    bodies = {"config.json": json.dumps({"dl": "https://files.test/dl"}).encode()}
+    lines = []
+    for version, source in {
+        "1.0.0": "pub fn old() {}",
+        "1.1.0": "pub fn old() {} pub fn new() {}",
+        "1.2.0": "",
+    }.items():
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for name, text in {"Cargo.toml": "[package]", "src/lib.rs": source}.items():
+                info = tarfile.TarInfo(f"lib-{version}/{name}")
+                info.size = len(text)
+                archive.addfile(info, io.BytesIO(text.encode()))
+        data = buffer.getvalue()
+        bodies[f"dl/lib/{version}/download"] = data
+        lines.append(
+            json.dumps(
+                {"name": "lib", "vers": version, "yanked": version == "1.2.0",
+                 "cksum": hashlib.sha256(data).hexdigest()}
+            )
+        )  # fmt: skip
+    bodies["3/l/lib"] = "\n".join(lines).encode()
+
+    def get(url: str, limit: int) -> tuple[bytes, None, str]:
+        return bodies[url.split("/", 3)[3]], None, url
+
+    monkeypatch.setattr(registry_module, "get", get)
+    monkeypatch.setenv("DEPFLOOR_CACHE_DIR", str(tmp_path / "cache"))
+    root = tmp_path / "app"
+    (root / "src").mkdir(parents=True)
+    (root / "Cargo.toml").write_text(
+        '[package]\nname = "app"\nversion = "1.0.0"\n\n[dependencies]\n'
+        'lib = "1.0"  # keep\n\n[dev-dependencies]\nlib = "1.0"\n',
+        encoding="utf-8",
+    )
+    (root / "src/main.rs").write_text("#[cfg(test)]\nmod checks;\nfn main() { lib::new(); }\n")
+    (root / "src/checks.rs").write_text("fn f() { lib::newest(); }\n")
+    return root
+
+
+def test_command_line_and_fix(crates: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main([str(crates)]) == 1
+    output = capsys.readouterr().out
+    assert "lib::new does not exist in lib 1.0.0" in output
+    assert "added in 1.1.0" in output
+    assert "newest" not in output
+    main([str(crates), "--fix"])
+    text = (crates / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'lib = "1.1.0"  # keep' in text
+    assert text.count('"1.0"') == 1
+    capsys.readouterr()
+    assert main([str(crates)]) == 0
+
+
+def test_fix_keeps_details(crates: Path) -> None:
+    manifest = crates / "Cargo.toml"
+    manifest.write_text(
+        '[package]\nname = "app"\n[dependencies.renamed]\npackage = "lib"\n'
+        "version = '>=1.0, <2'\nfeatures = [\"1.0\"]\n",
+        encoding="utf-8",
+    )
+    (crates / "src/main.rs").write_text("fn main() { renamed::new(); }\n")
+    main([str(crates), "--fix"])
+    text = manifest.read_text(encoding="utf-8")
+    assert "version = '>=1.1.0, <2'" in text
+    assert 'features = ["1.0"]' in text
+
+
+def test_inherited_and_unusual_dependencies(
+    crates: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (crates.parent / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["app"]\n[workspace.dependencies]\nlib = "1.0"\n', encoding="utf-8"
+    )
+    (crates / "Cargo.toml").write_text(
+        "[package]\nname = \"app\"\n[target.'cfg(unix)'.dependencies]\n"
+        'lib.workspace = true\nlocal = { path = "../local" }\n',
+        encoding="utf-8",
+    )
+    assert main([str(crates), "--verbose"]) == 1
+    assert "lib::new" in capsys.readouterr().out
+    assert main([str(crates.parent)]) == 2
+    assert "each crate" in capsys.readouterr().err
+
+
+def test_changed_download_is_refused(crates: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = CrateRegistry("https://index.test")
+    release = registry.releases("lib")[SemVer.parse("1.0.0")]
+    monkeypatch.setattr(registry_module, "get", lambda url, limit: (b"changed", None, url))
+    with pytest.raises(index.PackageIndexError, match="checksum"):
+        registry.fetch(release)
+
+
+@pytest.mark.parametrize("name", ["", "../etc", "a/b", "a b"])
+def test_invalid_names_are_refused(name: str) -> None:
+    with pytest.raises(index.PackageIndexError, match="invalid"):
+        CrateRegistry().releases(name)

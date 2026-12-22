@@ -5,4 +5,4 @@
   language: python
   types: [text]
   pass_filenames: false
-  files: '(\.(py|[cm]?[jt]sx?|lol)|pyproject\.toml|setup\.cfg|package\.json)$'
+  files: '(\.(py|[cm]?[jt]sx?|rs|lol)|pyproject\.toml|setup\.cfg|package\.json|Cargo\.toml)$'

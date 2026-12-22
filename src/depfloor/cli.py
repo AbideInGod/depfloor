@@ -16,6 +16,10 @@ from .javascript import project as javascript_project
 from .javascript.registry import DEFAULT_REGISTRY, Registry
 from .metadata import ProjectError, read_pyproject, table
 from .project import load_project
+from .rust import check as rust_check
+from .rust import project as rust_project
+from .rust.registry import DEFAULT_REGISTRY as DEFAULT_CRATES
+from .rust.registry import CrateRegistry
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,12 +33,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["text", "json", "github"], default="text")
     parser.add_argument(
         "--language",
-        choices=["auto", "python", "javascript", "lolcode"],
+        choices=["auto", "python", "javascript", "rust", "lolcode"],
         default="auto",
         help="what to check if the directory has several kinds of projects (default: the first)",
     )
     parser.add_argument(
-        "--index-url", help=f"another index or registry (default: {DEFAULT_INDEX} or npm's)"
+        "--index-url",
+        help=f"another index or registry (default: {DEFAULT_INDEX}, npm's or crates.io's)",
     )
     parser.add_argument(
         "--no-locate",
@@ -82,10 +87,13 @@ def _language(root: Path) -> str:
         # Without dependencies of its own, it may only configure tools.
         content = read_pyproject(root)
         has_project = "project" in content or "poetry" in table(content, "tool")
-        if has_project or not (root / "package.json").is_file():
+        others = any((root / name).is_file() for name in ("package.json", "Cargo.toml"))
+        if has_project or not others:
             return "python"
     if (root / "package.json").is_file():
         return "javascript"
+    if (root / "Cargo.toml").is_file():
+        return "rust"
     return "lolcode" if any(root.glob("*.lol")) else "python"
 
 
@@ -99,6 +107,12 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
             raise ProjectError('no source files found; set "depfloor": {"source": [...]}')
         registry = Registry(args.index_url or DEFAULT_REGISTRY)
         return javascript_check.check(js_project, registry, locate, args.between)
+    if language == "rust":
+        crate = rust_project.load_project(root)
+        if not crate.sources:
+            raise ProjectError("no source files found; set package.metadata.depfloor.source")
+        crates = CrateRegistry(args.index_url or DEFAULT_CRATES)
+        return rust_check.check(crate, crates, locate, args.between)
     project = load_project(root)
     if not project.sources:
         raise ProjectError("no source files found; set tool.depfloor.source")

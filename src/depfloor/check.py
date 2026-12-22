@@ -86,6 +86,10 @@ class Releases(Protocol):
 
     def load(self, version: Any, /) -> Answers: ...
 
+    def may_have(self, symbol: Any, /) -> bool:
+        """Whether the symbol could come from this dependency at all."""
+        ...
+
 
 class Loaded[V, P]:
     """Keeps the packages that were read, as most are needed more than once."""
@@ -95,6 +99,9 @@ class Loaded[V, P]:
 
     def load(self, version: V) -> P:
         raise NotImplementedError
+
+    def may_have(self, symbol: Any) -> bool:
+        return True  # In Python, any distribution can have any module.
 
     def package(self, version: V) -> P:
         if version not in self._packages:
@@ -221,10 +228,11 @@ def compare(
 ) -> None:
     """Add a finding for each symbol that only some releases in a range have."""
     for symbol, usages in by_symbol.items():
-        hits = [f for r in ready if (f := _compare(r, symbol, usages))]
+        possible = [r for r in ready if r.may_have(symbol)]
+        hits = [f for r in possible if (f := _compare(r, symbol, usages))]
         sources = sum(
             State.EXISTS in (r.package(v).state(symbol) for v in (r.versions[0], r.versions[-1]))
-            for r in ready
+            for r in possible
         )
         # Two distributions can share a namespace; then we cannot tell who is at fault.
         if len(hits) == 1 and sources == 1:
@@ -261,18 +269,21 @@ def _look_between(
 ) -> None:
     """Add what both ends agree on, but not the releases in between."""
     first, last = releases.package(releases.versions[0]), releases.package(releases.versions[-1])
-    others = [
-        r.package(v)
-        for r in ready
-        if r is not releases
-        for v in r.versions[:: len(r.versions) - 1 or 1]
-    ]
+    others = [r for r in ready if r is not releases]
     agreed: dict[Any, State] = {}
     for symbol, usages in by_symbol.items():
+        if not releases.may_have(symbol):
+            continue
         state = first.state(symbol)
         if state is State.UNKNOWN or state is not last.state(symbol):
             continue
-        if all(u.guarded for u in usages) or any(o.state(symbol) is State.EXISTS for o in others):
+        elsewhere = any(
+            r.package(v).state(symbol) is State.EXISTS
+            for r in others
+            if r.may_have(symbol)
+            for v in (r.versions[0], r.versions[-1])
+        )
+        if elsewhere or all(u.guarded for u in usages):
             continue
         agreed[symbol] = state
 

@@ -32,6 +32,9 @@ class NpmReleases(Loaded[SemVer, JsPackage]):
     def load(self, version: SemVer) -> JsPackage:
         return self.registry.package(self.tarballs[version])
 
+    def may_have(self, symbol: JsSymbol) -> bool:
+        return package_name(symbol.specifier) == self.name
+
 
 def check(
     project: JsProject, registry: Registry, locate: bool = True, between: bool = False

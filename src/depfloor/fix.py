@@ -26,6 +26,8 @@ from .check import Result, suggested_floors
 from .javascript.project import SECTIONS, read_manifest
 from .javascript.semver import Range, SemVer
 from .metadata import ProjectError, poetry_versions, read_metadata, read_pyproject, strings, table
+from .rust.project import entries, read_cargo
+from .rust.registry import parse_requirement
 
 MAX_FILE = 1024 * 1024
 MAX_FILES = 200
@@ -67,8 +69,10 @@ def fix(root: Path, language: str, result: Result) -> tuple[list[Change], list[s
     with tempfile.TemporaryDirectory(prefix="depfloor-") as temporary:
         copy = Path(temporary) / (root.name or "project")
         copy.mkdir()
-        npm = language == "javascript"
-        files = _inside(root, [root / "package.json"] if npm else _python_files(root))
+        manifests = {"javascript": "package.json", "rust": "Cargo.toml"}
+        listed = [root / manifests[language]] if language in manifests else _python_files(root)
+        files = _inside(root, listed)
+        edit = {"javascript": _edit_npm, "rust": _edit_cargo}.get(language, _edit_python)
         originals: dict[Path, bytes] = {}
         for file in files:
             originals[file] = file.read_bytes()
@@ -80,7 +84,6 @@ def fix(root: Path, language: str, result: Result) -> tuple[list[Change], list[s
             versions = result.versions.get(name, [])
             for file in files:
                 target = copy / file.relative_to(root)
-                edit = _edit_npm if npm else _edit_python
                 for change in edit(copy, target, name, floor, versions):
                     change.path = file
                     changes.append(change)
@@ -401,6 +404,63 @@ def _npm_options(declared: str, floor: Any, versions: list[Any]) -> list[str]:
         ]
         explicit.append(" ".join([f">={floor}", *upper]))
     return [" || ".join(short), " || ".join(explicit)] if short else []
+
+
+# -- Cargo -----------------------------------------------------------------
+
+
+def _cargo_ranges(copy: Path) -> list[tuple[str, Any]] | None:
+    """The package of each dependency, and everything that is declared about it."""
+    found = []
+    try:
+        for name, value in entries(read_cargo(copy)):
+            details = value if isinstance(value, dict) else {"version": value}
+            found.append((str(details.get("package", name)), details))
+    except ProjectError:
+        return None
+    return found
+
+
+def _edit_cargo(
+    copy: Path, target: Path, name: str, floor: Any, versions: list[Any]
+) -> Iterator[Change]:
+    try:
+        text = target.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return
+    current = _cargo_ranges(copy)
+
+    def accepted() -> bool:
+        nonlocal current
+        edited = _cargo_ranges(copy)
+        if edited is None or current is None or len(edited) != len(current):
+            return False
+        pairs = [(b, a) for b, a in zip(current, edited, strict=True) if b != a]
+        for (package, before), (_, after) in pairs:
+            if package != name or before | {"version": ""} != after | {"version": ""}:
+                return False
+            try:
+                old = parse_requirement(before["version"])
+                new = parse_requirement(after["version"])
+            except (KeyError, ValueError, AttributeError):
+                return False
+            probes = sorted({*versions, *_npm_probes(old, new)})
+            if not _raised(old.allows, new.allows, probes, floor):
+                return False
+        current = edited
+        return bool(pairs)
+
+    candidates = [
+        _Candidate(m.start(2), m.end(2), [_cargo_option(m[2], floor)])
+        for m in re.finditer(r"""=\s*(["'])([\^~<>=]*\s*\d[^"'\n]*)\1""", text)
+    ]
+    yield from _edit(target, name, candidates, accepted)
+
+
+def _cargo_option(declared: str, floor: Any) -> str:
+    if declared[0] == ">":
+        return LOWER.sub(lambda m: f">={m[1]}{floor}", declared, count=1)
+    return re.sub(r"[\d*][\w.*+-]*", str(floor), declared, count=1)
 
 
 # -- LOLCODE ---------------------------------------------------------------
