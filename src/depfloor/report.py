@@ -393,6 +393,7 @@ def comment(parts: list[web.Part], root: Path, base: str) -> str:
     elif unsure:
         title = "nothing that your code uses is surely gone"
     head = [MARK, f"### depfloor: {title}", ""]
+    base = base[:12] if re.fullmatch("[0-9a-f]{40,}", base) else base
     end = f"<sub>Compared with {_plain(base)}. Changed behaviour is not found, so tests are still "
     end += "needed. Made by [depfloor](https://github.com/AbideInGod/depfloor).</sub>"
     text = "\n".join([*head, *lines, end])
