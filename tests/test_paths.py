@@ -94,3 +94,15 @@ def test_a_directory_without_a_project(tmp_path, capsys):
 def test_the_examples_are_recognized(language):
     example = Path(__file__).parent.parent / "examples" / language
     assert cli._language(example) == language
+
+
+def test_values_in_yaml_files_need_no_quotes():
+    """GitHub refuses the whole file if there is a colon and a space in a plain value."""
+    root = Path(__file__).parent.parent
+    files = [root / "action.yml", *(root / ".github").rglob("*.yml")]
+    assert len(files) > 4
+    for file in files:
+        for line in file.read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition(": ")
+            is_plain = value[:1] not in ("", "'", '"', "[", "{", "|", ">", "#")
+            assert not (is_plain and ": " in value.split(" #")[0]), f"{file.name}: {line}"
