@@ -107,6 +107,15 @@ class Report:
     failed: list[tuple[str, str]] = field(default_factory=list)
     names: int = 0
 
+    @property
+    def is_empty(self) -> bool:
+        return not (self.packages or self.problems or self.unsure or self.failed)
+
+    @property
+    def is_complete(self) -> bool:
+        """A run that looked at nothing must not look like a pass."""
+        return not self.failed and not self.is_empty
+
 
 Versions = dict[str, str]  # canonical names of packages, and the version to look at
 

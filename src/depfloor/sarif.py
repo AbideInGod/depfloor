@@ -35,7 +35,9 @@ def _location(usage: Usage, root: Path) -> dict[str, Any]:
     return {"physicalLocation": place}
 
 
-def build(results: Iterable[Result], root: Path, texts: Any, warned: Any) -> dict[str, Any]:
+def build(
+    results: Iterable[Result], root: Path, texts: Any, warned: Any, name: str, is_complete: bool
+) -> dict[str, Any]:
     """``texts`` explains a finding, and ``warned`` lists the warnings of a result."""
     entries: list[dict[str, Any]] = []
 
@@ -58,10 +60,10 @@ def build(results: Iterable[Result], root: Path, texts: Any, warned: Any) -> dic
 
     for result in results:
         for finding in result.findings:
-            name = f"{finding.package} {finding.symbol}"
-            add(finding.kind, name, texts(finding), finding.usages)
-        for kind, name, text, usages in warned(result):
-            add(kind, name, text, usages)
+            what = f"{finding.package} {finding.symbol}"
+            add(finding.kind, what, texts(finding), finding.usages)
+        for kind, what, text, usages in warned(result):
+            add(kind, what, text, usages)
     rules = [
         {
             "id": key,
@@ -80,5 +82,12 @@ def build(results: Iterable[Result], root: Path, texts: Any, warned: Any) -> dic
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
-        "runs": [{"tool": {"driver": driver}, "results": entries[:MAX_RESULTS]}],
+        "runs": [
+            {
+                "tool": {"driver": driver},
+                "automationDetails": {"id": name},
+                "invocations": [{"executionSuccessful": is_complete}],
+                "results": entries[:MAX_RESULTS],
+            }
+        ],
     }

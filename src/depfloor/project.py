@@ -98,14 +98,20 @@ def load_project(root: Path) -> Project:
     )
 
 
-def load_dependencies(root: Path) -> list[Dependency]:
-    """Only those, for a copy of a project without its code."""
+def load_dependencies(root: Path) -> tuple[list[Dependency], dict[str, str]]:
+    """Only those, for a copy of a project without its code, and the text of the others."""
     pyproject = read_pyproject(root)
     listed = table(pyproject, "tool", "depfloor").get("requirements", [])
     metadata = read_metadata(root, pyproject, strings(listed, "tool.depfloor.requirements"))
     name = canonicalize_name(metadata.name)
     pythons = _pythons(metadata.requires_python)
-    return _dependencies(metadata.base, metadata.extras, name, pythons)[0]
+    found, skipped = _dependencies(metadata.base, metadata.extras, name, pythons)
+    others = dict(metadata.skipped + skipped)
+    for text in dict.fromkeys(t for group in (metadata.base, *metadata.extras) for t in group):
+        requirement = Requirement(text)
+        if requirement.url:
+            others[canonicalize_name(requirement.name)] = requirement.url
+    return found, others
 
 
 def _pythons(requires: str) -> list[str]:

@@ -59,6 +59,7 @@ from .java.registry import DEFAULT_REGISTRY as DEFAULT_MAVEN
 from .java.registry import MavenRegistry
 from .javascript import check as javascript_check
 from .javascript import project as javascript_project
+from .javascript.project import is_inside
 from .javascript.registry import DEFAULT_REGISTRY, Registry
 from .metadata import ProjectError, read_pyproject, table
 from .php import check as php_check
@@ -117,6 +118,10 @@ class NoSourcesError(ProjectError):
 
 class NothingChangedError(ProjectError):
     """Which is no problem."""
+
+    def __init__(self, text: str, notes: list[str]) -> None:
+        super().__init__(text)
+        self.notes = notes
 
 
 TEXT = text_languages.LANGUAGES
@@ -565,7 +570,7 @@ def _safe(args: argparse.Namespace) -> int:
     print(show(result, answers, root))
     if any(a.version != a.newest for a in answers):
         return 1
-    return 2 if _is_incomplete(result) else 0
+    return 2 if result.is_incomplete else 0
 
 
 def _security(args: argparse.Namespace) -> int:
@@ -596,6 +601,8 @@ def _migrate(args: argparse.Namespace) -> int:
         except UNPARSABLE:
             continue  # The check says so.
     found = migrate.plan(result, flags)
+    if outside := [path for path in found.files if not is_inside(path, root)]:
+        raise ProjectError(f"{outside[0].name} is outside of the project, so nothing is changed")
     if args.write:
         write_files(found.files)
     show = report.migration_as_json if args.format == "json" else report.migration
@@ -604,7 +611,7 @@ def _migrate(args: argparse.Namespace) -> int:
         print(report.printable(f"failed {name}: {reason}"), file=sys.stderr)
     if found.left or (found.files and not args.write):
         return 1
-    return 2 if _is_incomplete(result) else 0
+    return 2 if result.is_incomplete else 0
 
 
 def _age(args: argparse.Namespace) -> int:
@@ -638,7 +645,7 @@ def _snippet(args: argparse.Namespace) -> int:
     print(report.snippets_as_json(found) if args.format == "json" else report.snippets(found))
     if found.problems:
         return 1
-    return 2 if found.failed else 0
+    return 0 if found.is_complete else 2
 
 
 def check_code(
@@ -1129,7 +1136,10 @@ def _load_pinned(root: Path, language: str) -> Any:
 def _changes(root: Path, language: str, base: str) -> Upgrade:
     found = review.prepare(root, language, base, lambda folder: _load_pinned(folder, language))
     if not found.changed:
-        raise NothingChangedError(f"no dependency has another version than in {base}")
+        if found.unclear:
+            raise ProjectError("; ".join(f"{name}: {why}" for name, why in found.unclear))
+        text = f"no dependency has another version than in {base}"
+        raise NothingChangedError(text, found.notes)
     return found
 
 
@@ -1143,7 +1153,12 @@ def _look(root: Path, language: str, args: argparse.Namespace) -> Result:
     result = _check(root, language, args)
     if not args.no_locate:
         suggest.advise(result)
-    if args.notes:
+    if isinstance(result.upgrade, review.Review):
+        result.failed += result.upgrade.unclear
+        result.notes += result.upgrade.notes
+    if args.notes and args.index_url:  # Others must not get the names of private packages.
+        result.notes.append("no release notes, as those are only for the usual registry")
+    elif args.notes:
         notes.add(result, language)
     return result
 
@@ -1158,10 +1173,15 @@ def _run(args: argparse.Namespace) -> int:
         _require_project(root)
     language = _language(root) if args.language == "auto" else args.language
     known = load_baseline(args.baseline) if args.baseline else set()
+    title = root.name or "project"
     try:
         result = _check_and_fix(root, language, args, base)
     except NothingChangedError as exc:
-        return _nothing_changed(args, str(exc))
+        return _nothing_changed(args, str(exc), exc.notes)
+    except ProjectError as exc:
+        if args.command == "review":  # What an earlier run wrote would be wrong now.
+            _write_files(args, [web.Part(title, None, str(exc))], base)
+        raise
     if args.save_baseline:
         return _save_baseline(args.save_baseline, [result])
     if args.baseline:
@@ -1176,13 +1196,18 @@ def _run(args: argparse.Namespace) -> int:
         print(report.text(result, base, args.verbose, args.guards))
     if args.summary:
         _add_summary(args.summary, report.summary(result, base))
-    _write_files(args, [web.Part(root.name or "project", result)], base)
+    _write_files(args, [web.Part(title, result)], base)
     return _exit_code(result, args.strict)
 
 
-def _nothing_changed(args: argparse.Namespace, text: str) -> int:
+def _nothing_changed(args: argparse.Namespace, text: str, notes: list[str]) -> int:
     """A pull request that changes no version."""
-    print(json.dumps({"findings": [], "checked": []}) if args.format == "json" else text)
+    if args.format == "json":
+        print(json.dumps({"findings": [], "checked": [], "notes": [text, *notes]}))
+    else:
+        print("\n".join(map(report.printable, (text, *notes))))
+    if args.summary:
+        _add_summary(args.summary, report.markdown_text(f"depfloor: {text}"))
     _write_files(args, [], Path.cwd())
     return 0
 
@@ -1195,8 +1220,10 @@ def _write_files(args: argparse.Namespace, parts: list[web.Part], base: Path) ->
     if args.html:
         _write_file(args.html, report.web_page(parts, base))
     if args.sarif:
-        results = [part.result for part in parts if part.result]
-        _write_file(args.sarif, report.sarif_of(results, top))
+        # GitHub replaces what it got before under the same name.
+        place = base.relative_to(here).as_posix() if base.is_relative_to(here) else base.name
+        name = f"depfloor/{args.command}/{args.language}/{place}/"
+        _write_file(args.sarif, report.sarif_of(parts, top, name))
     if args.comment:
         _write_file(args.comment, report.comment(parts, top, args.base))
 
@@ -1232,19 +1259,13 @@ def _exit_code(result: Result, strict: bool = False) -> int:
     if result.findings or (strict and (result.deprecated or result.unlisted)):
         return 1
     # Never let a run that checked nothing look like a pass.
-    return 2 if _is_incomplete(result) else 0
-
-
-def _is_incomplete(result: Result) -> bool:
-    if result.failed or result.unparsed or result.is_unmet:
-        return True
-    return bool(result.skipped) and not result.checked
+    return 2 if result.is_incomplete else 0
 
 
 def _save_baseline(file: Path, results: list[Result]) -> int:
     count = save_baseline(file, results)
     print(f"saved {count} known problem{'s' * (count != 1)} in {file}")
-    broken = any(map(_is_incomplete, results))
+    broken = any(result.is_incomplete for result in results)
     if broken:
         print("depfloor: some could not be checked, so it may lack problems", file=sys.stderr)
     return 2 if broken else 0
@@ -1258,6 +1279,7 @@ def _run_all(root: Path, args: argparse.Namespace) -> int:
     codes, results, entries = [], [], []
     without_sources = unchanged = 0
     parts: list[web.Part] = []
+    unchanged_notes: list[str] = []
     for folder, language in find_projects(root):
         if args.language not in ("auto", language):
             continue
@@ -1268,8 +1290,9 @@ def _run_all(root: Path, args: argparse.Namespace) -> int:
         except NoSourcesError:
             without_sources += 1
             continue
-        except NothingChangedError:
+        except NothingChangedError as exc:
             unchanged += 1
+            unchanged_notes += [f"{title}: {note}" for note in exc.notes]
             continue
         except ProjectError as exc:
             codes.append(2)
@@ -1294,7 +1317,8 @@ def _run_all(root: Path, args: argparse.Namespace) -> int:
                 + f"\n{report.text(result, root, args.verbose, args.guards)}\n"
             )
     if not codes and unchanged:
-        return _nothing_changed(args, f"no dependency has another version than in {args.base}")
+        text = f"no dependency has another version than in {args.base}"
+        return _nothing_changed(args, text, unchanged_notes)
     _write_files(args, parts, base)
     if not codes:
         raise ProjectError(f"found nothing to check in {root} and below")

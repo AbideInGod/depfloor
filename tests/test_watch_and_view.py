@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -155,3 +158,35 @@ def test_the_view_command_needs_a_terminal(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     monkeypatch.setattr(screen, "_Terminal", lambda: Keys("q"))
     assert cli.main(["view", str(tmp_path)]) == 1
+
+
+def test_several_keys_at_once():
+    assert screen.keys_in("\x1b[B\x1b[Bjq") == ["down", "down", "down", "q"]
+    assert screen.keys_in("\x1b") == ["q"]
+    assert screen.keys_in("") == ["q"]
+    assert "q" not in screen.keys_in("\x1b[15~")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has other terminals")
+def test_a_real_terminal():
+    import pty
+    import termios
+
+    code = (
+        "from depfloor.screen import Item, View, show\n"
+        "show(lambda: View('t', [Item('one'), Item('two')]))"
+    )
+    master, slave = pty.openpty()
+    before = termios.tcgetattr(slave)
+    process = subprocess.Popen([sys.executable, "-c", code], stdin=slave, stdout=slave)
+    text = b""
+    while b"> one" not in text:
+        text += os.read(master, 4096)
+    os.write(master, b"\x1b[B")
+    while b"> two" not in text:
+        text += os.read(master, 4096)
+    os.write(master, b"q")
+    assert process.wait(20) == 0
+    assert termios.tcgetattr(slave) == before
+    os.close(slave)
+    os.close(master)

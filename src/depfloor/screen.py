@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from collections.abc import Callable
@@ -99,6 +100,13 @@ def _wrapped(text: str, width: int) -> list[str]:
     return [*lines, line]
 
 
+def keys_in(text: str) -> list[str]:
+    """What was pressed, which can be several keys if one is held down. Nothing is the end."""
+    found = re.findall(r"\x1b(?:\[[0-9;]*[A-Za-z~]|O[A-Z])|.", text, re.DOTALL)
+    # A code that is not known begins with the one of the escape key, but is not that key.
+    return [KEYS.get(key, key) for key in found] or ["q"]
+
+
 # -- the terminal ----------------------------------------------------------
 
 if sys.platform == "win32":
@@ -136,6 +144,7 @@ else:
 
         def __enter__(self) -> _Terminal:
             self.input = sys.stdin.fileno()
+            self.waiting: list[str] = []
             self.mode = termios.tcgetattr(self.input)
             tty.setcbreak(self.input)
             return self
@@ -144,8 +153,9 @@ else:
             termios.tcsetattr(self.input, termios.TCSADRAIN, self.mode)
 
         def key(self) -> str:
-            text = os.read(self.input, 16).decode("utf-8", "replace")
-            return KEYS.get(text, text) or "q"
+            if not self.waiting:
+                self.waiting = keys_in(os.read(self.input, 256).decode("utf-8", "replace"))
+            return self.waiting.pop(0)
 
 
 def show(load: Callable[[], View]) -> None:

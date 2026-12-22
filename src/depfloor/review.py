@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 from collections.abc import Callable, Iterable, Sequence
@@ -41,10 +42,13 @@ class Review(Upgrade):
     """An upgrade of what has another version than before, to the version of now."""
 
     base: str = ""
-    before: dict[str, str | Pick] = field(default_factory=dict)  # a version, or those allowed
-    after: dict[str, str] = field(default_factory=dict)  # if it is one version
+    # The versions, of which a lock file may have several, or what picks those that are allowed.
+    before: dict[str, list[str] | Pick] = field(default_factory=dict)
+    after: dict[str, list[str]] = field(default_factory=dict)  # if they are known
     changed: set[str] = field(default_factory=set)
     new: list[str] = field(default_factory=list)
+    unclear: list[tuple[str, str]] = field(default_factory=list)  # changes that nobody can compare
+    notes: list[str] = field(default_factory=list)
 
     @property
     def origin(self) -> str:
@@ -61,10 +65,24 @@ class Review(Upgrade):
         key = canonical(name)
         if key not in self.changed:
             return list(allowed[-1:])
-        before = self.before[key]
-        old = _find(before, every, "before") if isinstance(before, str) else before(every)[-1:]
-        after = self.after.get(key)
-        new = _find(after, every, "now") if after else list(allowed[-1:])
+        before, after = self.before[key], self.after.get(key)
+        if after:
+            new = (_find(after, list(allowed)) or _find(after, every))[-1:]
+            if not new:
+                raise ValueError(f"version {after[-1]}, which is in use now, is not available")
+        else:
+            new = list(allowed[-1:])
+        if isinstance(before, list):
+            # If there are several, others are there because dependencies need them.
+            gone = [v for v in before if v not in (after or ())]
+            if not gone and new and _find(before, new):
+                self.current[name], self.known[name] = new[0], [v for v in every if v >= new[0]]
+                return new
+            old = _find(gone or before, every)[-1:]
+            if not old:
+                raise ValueError(f"version {before[-1]}, which was in use, is not available")
+        else:
+            old = before(every)[-1:]
         if not old or not new:
             raise ValueError("no matching release")
         self.current[name], self.known[name] = old[0], [v for v in every if v >= old[0]]
@@ -78,23 +96,32 @@ class Review(Upgrade):
         if isinstance(project, PinnedProject):
             for each in project.dependencies:
                 before = self.before.get(canonical(each.name))
-                if self.wants(each.name) and isinstance(before, str):
-                    each.version = before
+                if self.wants(each.name) and isinstance(before, list):
+                    each.version = before[-1]
 
 
-def _find(text: str, every: list[Any], when: str) -> list[Any]:
-    found = [v for v in every if _normal(_plain(v)) == _normal(text)]
-    if not found:
-        raise ValueError(f"version {text}, which was in use {when}, is not available")
-    return found[-1:]
+def _find(texts: list[str], every: list[Any]) -> list[Any]:
+    wanted = {_normal(text) for text in texts}
+    return [v for v in every if _normal(_plain(v)) in wanted]
 
 
 def _is_wanted(path: PurePosixPath) -> bool:
     return path.name in MANIFESTS or path.suffix in SUFFIXES
 
 
-def _write(root: Path, base: str, target: Path) -> Path:
-    """Write the files of the project that may list dependencies as they were in ``base``."""
+def _is_safe(path: PurePosixPath) -> bool:
+    """Git itself refuses such names, but somebody can make a commit that has them."""
+    if path.is_absolute() or {"..", ".", ""} & set(path.parts):
+        return False
+    return os.name != "nt" or not re.search(r'[\\:*?"<>|]', str(path))
+
+
+def _write(root: Path, base: str, target: Path) -> tuple[Path, list[str]]:
+    """Write the files of the project that may list dependencies as they were in ``base``.
+
+    Also returns those that cannot be written.
+    """
+    left: list[str] = []
     git = _git(base)
     top = _run_git(git, root, ["rev-parse", "--show-toplevel"], b"", base)
     folder = root.resolve().relative_to(Path(top.decode().strip()).resolve())
@@ -105,12 +132,16 @@ def _write(root: Path, base: str, target: Path) -> Path:
         about, _, raw = entry.partition(b"\t")
         mode, kind, digest, length = about.split()
         path = PurePosixPath(raw.decode("utf-8", "replace"))
-        if kind != b"blob" or mode == b"120000" or not _is_wanted(path) or int(length) > MAX_FILE:
+        if kind != b"blob" or not _is_wanted(path):
             continue
         # Those above can be lock files of a workspace.
         above = path.parent.parts == parts[: len(path.parent.parts)]
         below = path.parts[: len(parts)] == parts and len(path.parts) - len(parts) <= DEPTH + 1
-        if (above or below) and not {"..", "node_modules", ".git"} & set(path.parts):
+        if not (above or below) or {"node_modules", ".git"} & set(path.parts):
+            continue
+        if mode == b"120000" or int(length) > MAX_FILE or not _is_safe(path):
+            left.append(str(path))
+        else:
             wanted.append((path, digest, int(length)))
     if len(wanted) > MAX_FILES:
         raise ProjectError("the project has too many files to compare")
@@ -120,33 +151,42 @@ def _write(root: Path, base: str, target: Path) -> Path:
     for path, _, size in wanted:
         start = answer.index(b"\n", position) + 1
         file = target.joinpath(*path.parts)
-        if not re.search(r'[\\:*?"<>|]', str(path)):
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_bytes(answer[start : start + size])
+        if not file.resolve().is_relative_to(target):
+            raise ProjectError(f"{base} has a file outside of the project")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(answer[start : start + size])
         position = start + size + 1
     (target / ".git").mkdir(exist_ok=True)  # Where the search for lock files ends.
     found = target / folder
     found.mkdir(parents=True, exist_ok=True)
-    return found
+    return found, left
 
 
-def _versions(root: Path, language: str, load: Callable[[Path], Any]) -> dict[str, str | Pick]:
-    """The version of each dependency, or what picks those that are allowed."""
+def _versions(
+    root: Path, language: str, load: Callable[[Path], Any]
+) -> tuple[dict[str, list[str] | Pick], dict[str, str]]:
+    """The version of each dependency, or what picks those that are allowed.
+
+    Also why others have none.
+    """
     if language == "python":
-        return {canonical(d.name): _allowed(d.declared, d.allowed) for d in load_dependencies(root)}
+        found, others = load_dependencies(root)
+        return {canonical(d.name): _allowed(d.declared, d.allowed) for d in found}, others
     if language == "javascript":
-        found = load_js(root, with_sources=False).dependencies
-        return {canonical(d.name): _allowed(d.declared, _of_npm(d)) for d in found}
+        npm = load_js(root, with_sources=False)
+        allowed = {canonical(d.name): _allowed(d.declared, _of_npm(d)) for d in npm.dependencies}
+        return {**allowed}, dict(npm.skipped)
     project = load(root)
     if isinstance(project, PinnedProject):
-        return {canonical(d.name): d.version for d in project.dependencies}
+        return {canonical(d.name): [d.version] for d in project.dependencies}, dict(project.skipped)
     if isinstance(project, TextProject):
-        return {
-            canonical(d.name): d.constraint.text
+        exact = {
+            canonical(d.name): [d.constraint.text]
             for d in project.dependencies
             if isinstance(d.constraint, Exactly)
         }
-    return {}
+        return {**exact}, dict(project.skipped)
+    return {}, {}
 
 
 def _of_npm(dependency: JsDependency) -> Pick:
@@ -179,41 +219,81 @@ def prepare(root: Path, language: str, base: str, load: Callable[[Path], Any]) -
     """What changed since ``base``. ``load`` reads projects of languages without ranges."""
     if not re.fullmatch(r"[\w][\w./@^~+-]*", base):
         raise ProjectError(f"not a revision of git: {base}")
-    try:  # What the other branch got since then is not a change of this one.
-        commit = (
-            _run_git(_git(base), root, ["merge-base", base, "HEAD"], b"", base).decode().strip()
-        )
-    except ProjectError:
-        commit = base  # Not everything was downloaded.
+    commit, is_exact = _start(root, base)
     lock, locked = read_lock(root, language)
+    is_readable = language in (*WITH_RANGES, *PINNED)
+    now: dict[str, Any] = {}
+    others: dict[str, str] = {}
+    others_before: dict[str, str] = {}
+    review = Review(lock=lock, base=base)
+    if is_readable:
+        now, others = _versions(root, language, load)
+    direct = {canonical(name) for name in now}
     with tempfile.TemporaryDirectory(prefix="depfloor-") as temporary:
-        old = _write(root, commit, Path(temporary).resolve())
+        old, left = _write(root, commit, Path(temporary).resolve())
         old_lock, old_locked = read_lock(old, language)
-        review = Review(lock=lock, base=base)
-        if lock and old_lock:
-            review.before = {name: versions[-1] for name, versions in old_locked.items()}
-            review.after = {name: versions[-1] for name, versions in locked.items()}
-            now: dict[str, Any] = dict(review.after)
-        elif language in (*WITH_RANGES, *PINNED):
-            try:
-                review.before = _versions(old, language, load)
-            except ProjectError as exc:
-                if any(p.is_file() for p in old.iterdir()):
-                    raise ProjectError(f"cannot read the project in {base}: {exc}") from exc
-            now = _versions(root, language, load)
-            review.after = {name: v for name, v in now.items() if isinstance(v, str)}
-        else:
+        if not is_readable and not (lock and old_lock):
             raise ProjectError(
                 f"there is no lock file in both {base} and this directory, which is needed to "
                 f"compare {language} projects"
             )
+        if is_readable:
+            try:
+                review.before, others_before = _versions(old, language, load)
+            except ProjectError as exc:
+                if lock and old_lock:
+                    others_before = others
+                elif left or any(p.is_file() for p in old.iterdir()):
+                    raise ProjectError(f"cannot read the project in {base}: {exc}") from exc
+        if left and not review.before and not old_lock:
+            raise ProjectError(f"cannot read {left[0]} in {base}: a link, too large, or misnamed")
+    if lock and old_lock:
+        review.before, review.after = dict(old_locked), locked
+        now = dict(locked)
+    else:
+        review.after = {name: v for name, v in now.items() if isinstance(v, list)}
+        if old_lock:
+            name = Path(old_lock).name
+            review.unclear.append((name, "it is gone, so other versions may be installed now"))
     for name, version in now.items():
+        if language in WITH_RANGES and name not in direct:
+            continue
         if name not in review.before:
             review.new.append(name)
-        elif review.before[name] != version:
+        elif not _is_same(review.before[name], version):
             review.changed.add(name)
-    if lock and old_lock and language in WITH_RANGES:
-        direct = {canonical(n) for n in _versions(root, language, load)}
-        review.changed &= direct
-        review.new = [name for name in review.new if name in direct]
+    for name, reason in others.items():
+        was = others_before.get(name)
+        if was is None and canonical(name) not in review.before:
+            review.new.append(name)
+        elif was != reason:
+            review.unclear.append((name, f"it changed, but cannot be compared: {reason}"))
+    if review.new:
+        names = ", ".join(sorted(set(review.new)))
+        review.notes.append(f"new, so there is nothing to compare: {names}")
+    if left:
+        review.notes.append(f"not read in {base}: {', '.join(left[:5])}")
+    if not is_exact:
+        review.notes.append(
+            f"git does not know where this branch began, so what changed in {base} since then "
+            "counts, too"
+        )
     return review
+
+
+def _start(root: Path, base: str) -> tuple[str, bool]:
+    """Where the branch began, as what the other one got since then is no change of this one."""
+    git = _git(base)
+    try:
+        return _run_git(git, root, ["merge-base", base, "HEAD"], b"", base).decode().strip(), True
+    except ProjectError:  # Not everything was downloaded.
+        commit = _run_git(git, root, ["rev-parse", "--verify", base + "^{commit}"], b"", base)
+        about = _run_git(git, root, ["cat-file", "commit", "HEAD"], b"", base)
+        parents = about.partition(b"\n\n")[0].splitlines()
+        return base, b"parent " + commit.strip() in parents
+
+
+def _is_same(before: list[str] | Pick, now: list[str] | Pick) -> bool:
+    if isinstance(before, list) and isinstance(now, list):
+        return set(before) == set(now)
+    return before == now

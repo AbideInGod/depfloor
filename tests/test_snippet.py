@@ -145,3 +145,10 @@ def test_javascript(monkeypatch):
     ]
     assert found.unsure == ["@/a"]
     assert "lib is new" in found.warnings[0]
+
+
+def test_nothing_to_check_is_no_pass(tmp_path, capsys):
+    file = tmp_path / "x.py"
+    file.write_text("import os\nx = 1\n")
+    assert cli.main(["snippet", str(file)]) == 2
+    assert "nothing to check" in capsys.readouterr().out

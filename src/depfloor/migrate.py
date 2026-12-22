@@ -226,6 +226,8 @@ class _Source:
                     self.edits.append(_Edit(start, start + len(alias.name.encode()), text))
                 continue
             start, end = self._start(node), self._end(node)
+            if b"#" in self.data[start:end]:
+                raise _ByHandError("the import has comments")
             head = self.data[self.starts[node.lineno - 1] : start]
             indentation = head.decode() if not head.strip() else None
             if indentation is None or self._has_more(end):

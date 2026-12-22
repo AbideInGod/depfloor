@@ -27,8 +27,8 @@ inputs:
     default: "false"
   comment:
     description: >-
-      In pull requests, compare the versions with those before, and write a comment that says what
-      the change breaks, if this is true. Needs the permission "pull-requests" to write
+      In pull requests, also compare the versions with those before, and write a comment that says
+      what the change breaks, if this is true. Needs the permission "pull-requests" to write
     default: "false"
   security-tab:
     description: >-
@@ -86,8 +86,8 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
       run: |
         run() { uvx --no-config --python ">=3.12" --from "$DEPFLOOR_SOURCE" depfloor "$@"; }
-        if [ "$DEPFLOOR_DIFF" = true ] && [ "$DEPFLOOR_UPGRADE$DEPFLOOR_ALL$DEPFLOOR_BASELINE" != falsefalse ]; then
-          echo "::error::depfloor: diff does not go together with upgrade, all or baseline; use two steps"
+        if [ "$DEPFLOOR_DIFF" = true ] && [ "$DEPFLOOR_UPGRADE$DEPFLOOR_ALL$DEPFLOOR_COMMENT$DEPFLOOR_BASELINE" != falsefalsefalse ]; then
+          echo "::error::depfloor: diff does not go together with upgrade, all, comment or baseline; use two steps"
           exit 2
         fi
         if [ "$DEPFLOOR_UPGRADE" = true ] && [ -n "$DEPFLOOR_BASELINE" ]; then
@@ -110,31 +110,43 @@ runs:
         options=(--format github "--summary=$GITHUB_STEP_SUMMARY")
         if [ "$DEPFLOOR_STRICT" = true ]; then options+=(--strict); fi
         if [ "$DEPFLOOR_NOTES" = true ]; then options+=(--notes); fi
-        # Runs depfloor, and sends what it found to the Security tab, whatever it says.
+        folder="$(mktemp -d "$RUNNER_TEMP/depfloor.XXXXXX")"
+        reviewed=0
+        if [ "$DEPFLOOR_COMMENT" = true ] && [ -n "$DEPFLOOR_PULL" ]; then
+          base=$DEPFLOOR_BASE
+          if [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]; then
+            # GitHub merged the pull request into the branch of now, which came first.
+            parents=($(git cat-file commit HEAD | sed -n '/^$/q;s/^parent //p'))
+            if [ "${#parents[@]}" = 2 ]; then base=${parents[0]}; fi
+          fi
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            depth=()
+            # Other steps may need the history, so do not cut off what is there.
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then depth=(--depth 1); fi
+            git fetch --quiet "${depth[@]}" origin "$base"
+          fi
+          review=(review "${options[@]}" "--base=$base" "--path=$DEPFLOOR_PATH")
+          review+=("--comment=$folder/comment.md")
+          if [ "$DEPFLOOR_LANGUAGE" != auto ]; then review+=("--language=$DEPFLOOR_LANGUAGE"); fi
+          if [ "$DEPFLOOR_ALL" = true ]; then review+=(--all); fi
+          run "${review[@]}" || reviewed=$?
+          if [ -e "$folder/comment.md" ]; then
+            bash "$DEPFLOOR_SOURCE/.github/comment.sh" "$folder/comment.md"
+          fi
+        fi
+        # Checks the project, and sends what was found to the Security tab, whatever it says.
         checked() {
-          local code=0 results="$RUNNER_TEMP/depfloor.sarif"
+          local code=0 results="$folder/depfloor.sarif"
           if [ "$DEPFLOOR_SECURITY_TAB" = true ]; then
             run "$@" "--sarif=$results" "${last[@]}" || code=$?
             if [ -s "$results" ]; then bash "$DEPFLOOR_SOURCE/.github/security-tab.sh" "$results"; fi
           else
             run "$@" "${last[@]}" || code=$?
           fi
+          if [ "$code" = 0 ]; then code=$reviewed; fi
           return "$code"
         }
         last=()
-        if [ "$DEPFLOOR_COMMENT" = true ] && [ -n "$DEPFLOOR_PULL" ]; then
-          git fetch --quiet --depth 1 origin "$DEPFLOOR_BASE"
-          options=(review "${options[@]}" "--base=$DEPFLOOR_BASE" "--path=$DEPFLOOR_PATH")
-          options+=("--comment=$RUNNER_TEMP/depfloor-comment.md")
-          if [ "$DEPFLOOR_LANGUAGE" != auto ]; then options+=("--language=$DEPFLOOR_LANGUAGE"); fi
-          if [ "$DEPFLOOR_ALL" = true ]; then options+=(--all); fi
-          code=0
-          checked "${options[@]}" || code=$?
-          if [ -e "$RUNNER_TEMP/depfloor-comment.md" ]; then
-            bash "$DEPFLOOR_SOURCE/.github/comment.sh" "$RUNNER_TEMP/depfloor-comment.md"
-          fi
-          exit "$code"
-        fi
         if [ "$DEPFLOOR_UPGRADE" = true ]; then
           options=(upgrade "${options[@]}" "--path=$DEPFLOOR_PATH")
           if [ "$DEPFLOOR_LANGUAGE" != auto ]; then options+=("--language=$DEPFLOOR_LANGUAGE"); fi

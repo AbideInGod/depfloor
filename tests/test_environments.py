@@ -202,3 +202,15 @@ def test_a_comment_in_a_notebook_can_ignore_a_line(tmp_path):
     path = tmp_path / "a.ipynb"
     path.write_text(book("import lib", "lib.b()  # depfloor: ignore"))
     assert [u.guarded for u in find_usages(path) if str(u.symbol) == "lib.b"] == [True]
+
+
+def test_pixi_tables_for_platforms_and_features():
+    content = {
+        "target": {"linux": {"dependencies": {"scipy": "*"}}},
+        "feature": {
+            name: {"dependencies": {f"lib-{name}": "*"}} for name in ("latest", "docker", "test")
+        },
+    }
+    found = environments.pixi(content)
+    names = {text for extra in found.extras for text in extra}
+    assert names == {"scipy", "lib-latest", "lib-docker"}

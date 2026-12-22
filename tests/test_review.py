@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -7,6 +8,7 @@ import pytest
 from conftest import FakeIndex
 
 from depfloor import cli, report, web
+from depfloor import review as review_module
 from depfloor.check import Finding, Result
 from depfloor.review import Review
 from depfloor.usage import Usage
@@ -142,13 +144,13 @@ def test_a_go_module(repo, monkeypatch, capsys):
     cli.main(["review", "--base", "HEAD~1", "--language", "go"])
     module, review = seen[0]
     assert module.dependencies[0].version == "v1.0.0"
-    assert review.after == {"x-example/y": "v1.2.0"}
+    assert review.after == {"x-example/y": ["v1.2.0"]}
 
 
 def test_a_language_with_one_version_of_each(repo, monkeypatch):
     from depfloor.pinned import PinnedDependency, PinnedProject
 
-    review = Review(before={"x/y": "v1.0.0"}, after={"x/y": "v1.2.0"}, changed={"x/y"})
+    review = Review(before={"x/y": ["v1.0.0"]}, after={"x/y": ["v1.2.0"]}, changed={"x/y"})
     found = PinnedProject(repo, [PinnedDependency("x/y", "v1.2.0")], [])
     review.adapt(found)
     assert found.dependencies[0].version == "v1.0.0"
@@ -208,3 +210,124 @@ def test_a_project_that_cannot_be_checked_is_on_the_web_page(repo):
     (repo / "bad" / "x.py").write_text("")
     assert cli.main(["--all", "--html", "r.html"]) == 2
     assert "Not checked: cannot read" in (repo / "r.html").read_text(encoding="utf-8")
+
+
+# -- what a review of this code found -------------------------------------
+
+
+def test_a_commit_with_a_file_outside_of_the_project(repo):
+    def raw(*words: str, data: bytes) -> str:
+        command = ["git", "-C", str(repo), *words]
+        return subprocess.run(command, input=data, capture_output=True, check=True).stdout.decode()
+
+    blob = raw("hash-object", "-w", "--stdin", data=b"x = 1\n").strip()
+    entry = b"100644 /planted.toml\0" + bytes.fromhex(blob)
+    tree = raw("hash-object", "-t", "tree", "-w", "--literally", "--stdin", data=entry).strip()
+    target = repo / "target"
+    target.mkdir()
+    commit(repo, requirements_dot_txt="lib==1.0\n")
+    _, left = review_module._write(repo, tree, target)
+    assert left == ["/planted.toml"]
+    assert not [f for f in target.rglob("*") if f.is_file()]
+
+
+def test_a_lock_file_with_several_versions():
+    review = Review(before={"r": ["0.7", "0.9"]}, after={"r": ["0.8", "0.9"]}, changed={"r"})
+    every = ["0.7", "0.8", "0.9"]
+    assert review.choose("r", ["0.8"], every) == ["0.7", "0.8"]
+    # The one in use may have been 0.7. If it was 0.9 already, then no problem can be found.
+    assert review.choose("r", ["0.9"], every) == every
+    review = Review(before={"r": ["0.9"]}, after={"r": ["0.8", "0.9"]}, changed={"r"})
+    assert review.choose("r", ["0.9"], every) == ["0.9"]
+
+
+def test_what_changed_but_cannot_be_compared(repo, capsys):
+    commit(repo, requirements_dot_txt="lib @ git+https://x.example/lib@v1\n")
+    commit(repo, requirements_dot_txt="lib @ git+https://x.example/lib@v2\n")
+    given = ["review", "--base", "HEAD~1", "--comment", "c.md"]
+    assert cli.main(given) == 2
+    assert "lib: it changed, but cannot be compared" in capsys.readouterr().err
+    comment = (repo / "c.md").read_text(encoding="utf-8")
+    assert "not everything could be checked" in comment
+    commit(repo, other_dot_txt="")
+    assert cli.main(given) == 0
+    assert (repo / "c.md").read_text() == ""
+
+
+def test_a_lock_file_that_is_gone(repo, capsys):
+    lock = '[[package]]\nname = "lib"\nversion = "1.0"\n'
+    commit(repo, pyproject_dot_toml=project("lib"), uv_dot_lock=lock)
+    (repo / "uv.lock").unlink()
+    commit(repo)
+    assert cli.main(["review", "--base", "HEAD~1"]) == 2
+    assert "uv.lock: it is gone" in capsys.readouterr().err
+
+
+def test_new_dependencies_are_named(repo, capsys):
+    commit(repo)
+    commit(repo, requirements_dot_txt="lib==2.0\n")
+    assert cli.main(["review", "--base", "HEAD~1", "--summary", "s.md"]) == 0
+    assert "nothing to compare: lib" in capsys.readouterr().out
+    assert "no dependency has another version" in (repo / "s.md").read_text()
+
+
+def test_code_that_cannot_be_read_is_no_pass(repo, capsys):
+    (repo / "bad.py").write_text("def (")
+    (repo / "app.py").write_text("import lib\nlib.b()\n")
+    commit(repo, requirements_dot_txt="lib==1.0\n")
+    commit(repo, requirements_dot_txt="lib==2.0\n")
+    given = ["--comment", "c.md", "--html", "r.html", "--sarif", "r.sarif"]
+    assert cli.main(["review", "--base", "HEAD~1", *given]) == 2
+    comment = (repo / "c.md").read_text(encoding="utf-8")
+    assert "not everything could be checked" in comment
+    assert "bad.py" in comment
+    assert "Not everything could be checked" in (repo / "r.html").read_text(encoding="utf-8")
+    run = json.loads((repo / "r.sarif").read_text())["runs"][0]
+    assert run["invocations"] == [{"executionSuccessful": False}]
+    assert run["automationDetails"]["id"].startswith("depfloor/review/")
+
+
+BASH = shutil.which("bash")
+if BASH and "system32" in BASH.lower():  # That is WSL, which has other paths.
+    BASH = None
+
+
+@pytest.mark.skipif(BASH is None or os.name == "nt", reason="needs bash")
+@pytest.mark.parametrize("login", ["", "somebody"])
+def test_the_script_for_comments(tmp_path, login):
+    """With a program that takes the place of GitHub's."""
+    gh = tmp_path / "gh"
+    log = tmp_path / "log"
+    gh.write_text(
+        "#!/bin/bash\n"
+        f'if [ "$2" = user ]; then echo "{login}"; [ -n "{login}" ]; exit; fi\n'
+        f'echo "$*" >> {log}\n'
+        'if [ "$2" = --paginate ]; then [ -z "$KNOWN" ] || echo "$KNOWN"; fi\n'
+    )
+    gh.chmod(0o755)
+    text = tmp_path / "c.md"
+    script = Path(__file__).parents[1] / ".github" / "comment.sh"
+
+    def run(content: str, known: str = "", path: str = ".") -> list[str]:
+        text.write_text(content)
+        log.write_text("")
+        more = {
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "KNOWN": known,
+            "GITHUB_REPOSITORY": "o/r", "DEPFLOOR_PULL": "7", "DEPFLOOR_PATH": path,
+            "DEPFLOOR_LANGUAGE": "auto",
+        }  # fmt: skip
+        subprocess.run([BASH, str(script), str(text)], env={**os.environ, **more}, check=True)
+        return log.read_text().splitlines()
+
+    calls = run("<!-- depfloor -->\nhello\n")
+    assert ('user.login == "somebody"' if login else 'user.type == "Bot"') in calls[0]
+    assert "--method POST repos/o/r/issues/7/comments" in calls[1]
+    first = text.read_text()
+    assert first.endswith(" -->\nhello\n")
+    assert "PATCH repos/o/r/issues/comments/12" in run("<!-- depfloor -->\nx\n", known="12")[1]
+    run("<!-- depfloor -->\nhello\n", path="web")
+    assert text.read_text().splitlines()[0] != first.splitlines()[0]
+    # Nothing to say, and nothing said before.
+    assert len(run("")) == 1
+    run("", known="12")
+    assert "no longer changes" in text.read_text()

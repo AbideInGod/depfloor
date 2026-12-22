@@ -86,6 +86,13 @@ class Result:
     symbols: Mapping[Any, list[Usage]] = field(default_factory=dict)  # that the code uses
     upgrade: Upgrade | None = None
 
+    @property
+    def is_incomplete(self) -> bool:
+        """Whether this must not look like a pass if nothing was found."""
+        if self.failed or self.unparsed or self.is_unmet:
+            return True
+        return bool(self.skipped) and not self.checked
+
     def sort(
         self, loaded: Iterable[tuple[str, Releases | Exception | str | None]]
     ) -> list[Releases]:

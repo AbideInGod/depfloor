@@ -231,7 +231,7 @@ def check(result: Result, upgrade: Upgrade, language: str, fetch: Fetch = _fetch
             except ValueError:
                 continue
     for name in dict.fromkeys((*result.unused, *(n for n, _ in (*result.skipped, *result.failed)))):
-        if name not in current and " " not in name:
+        if name not in current:
             why = reasons.get(canonical(name), "no lock file says which version is used")
             report.unknown.append((name, why))
 

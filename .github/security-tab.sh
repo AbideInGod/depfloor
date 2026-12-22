@@ -4,6 +4,11 @@ set -euo pipefail
 
 file=$1
 commit=$GITHUB_SHA
+# GitHub would take what is not in there for solved.
+if grep -q '"executionSuccessful": false' "$file"; then
+  echo "::notice::depfloor could not check everything, so the Security tab stays as it was"
+  exit 0
+fi
 packed=$(mktemp)
 gzip -c "$file" | base64 | tr -d '\n' > "$packed"
 if ! gh api --method POST "repos/$GITHUB_REPOSITORY/code-scanning/sarifs" --silent \

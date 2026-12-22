@@ -109,8 +109,13 @@ def page(
     unread = sum(len(r.failed) + len(r.unparsed) for r in results) + sum(
         p.result is None for p in parts
     )
-    said_ = f"{count} problem{'s' * (count != 1)}" if count else "No problems found"
-    kind = "bad" if count else "warn" if unread else "good"
+    is_open = unread > 0 or any(r.is_incomplete for r in results) or not parts
+    said_ = "Nothing had to be compared" if not parts else "No problems found"
+    if count:
+        said_ = f"{count} problem{'s' * (count != 1)}"
+    elif is_open and parts:
+        said_ = "Not everything could be checked"
+    kind = "bad" if count else "warn" if is_open else "good"
     summary = f'<p class="{kind}"><strong>{said_}</strong>'
     summary += f", {warnings} warning{'s' * (warnings != 1)}" if warnings else ""
     summary += f"; {unread} could not be checked" if unread else ""

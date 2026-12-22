@@ -142,3 +142,25 @@ def test_notebooks_are_left_to_a_person(tmp_path, change, capsys):
     assert cli.main(["migrate", "--path", str(tmp_path), "--write"]) == 1
     assert "notebooks are not changed" in capsys.readouterr().out
     assert (tmp_path / "src" / "a.ipynb").read_text() == book
+
+
+def test_code_outside_of_the_project_is_not_changed(tmp_path, change, capsys):
+    other = tmp_path / "other"
+    other.mkdir()
+    file = other / "x.py"
+    file.write_text("import lib\nlib.old(1)\n")
+    change("x = 1\n")
+    manifest = tmp_path / "pyproject.toml"
+    root = tmp_path / "project"
+    root.mkdir()
+    text = manifest.read_text() + '\n[tool.depfloor]\nsource = ["../other"]\n'
+    (root / "pyproject.toml").write_text(text)
+    (root / "uv.lock").write_text((tmp_path / "uv.lock").read_text())
+    assert cli.main(["migrate", "--path", str(root), "--write", "lib@2.0"]) == 2
+    assert file.read_text() == "import lib\nlib.old(1)\n"
+
+
+def test_comments_in_an_import_are_kept(change):
+    code = "from lib import (moved,  # noqa: F401\n    other,  # keep\n)\nmoved(1, 2)\nother()\n"
+    after = change(code)
+    assert after == code

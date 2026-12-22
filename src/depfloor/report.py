@@ -98,7 +98,7 @@ def _said(finding: Finding) -> list[str]:
     ]
 
 
-def sarif_of(results: list[Result], root: Path) -> str:
+def sarif_of(parts: list[web.Part], root: Path, name: str) -> str:
     def warned(result: Result) -> list[tuple[str, str, str, list[Usage]]]:
         kinds = ["deprecated"] * len(result.deprecated) + ["unlisted"] * len(result.unlisted)
         names = [f"{d.package} {d.symbol}" for d in result.deprecated]
@@ -106,7 +106,10 @@ def sarif_of(results: list[Result], root: Path) -> str:
         texts = _warned(result)
         return [(k, n, printable(t), u) for k, n, (t, u) in zip(kinds, names, texts, strict=True)]
 
-    content = sarif.build(results, root, lambda f: printable(_explain(f)), warned)
+    results = [part.result for part in parts if part.result]
+    is_complete = len(results) == len(parts) and not any(r.is_incomplete for r in results)
+    explain = lambda f: printable(_explain(f))  # noqa: E731
+    content = sarif.build(results, root, explain, warned, printable(name), is_complete)
     return json.dumps(content, indent=2)
 
 
@@ -332,6 +335,10 @@ def as_dict(result: Result, root: Path) -> dict[str, Any]:
     }
 
 
+def markdown_text(text: str) -> str:
+    return _plain(text)
+
+
 MARK = "<!-- depfloor -->"  # tells the action which comment is its own
 
 
@@ -339,13 +346,14 @@ def comment(parts: list[web.Part], root: Path, base: str) -> str:
     """Markdown for a pull request, or nothing if it changes no dependency."""
     lines: list[str] = []
     count = unsure = 0
+    is_open = any(part.result is None or part.result.is_incomplete for part in parts)
     for part in parts:
         result = part.result
         if result is None:
             lines += [f"Not checked: {_plain(part.title)}: {_plain(part.error)}", ""]
             continue
         rows = [entry for entry in result.checked if entry[1] != entry[2]]
-        if not rows and not result.failed and not result.skipped:
+        if not rows and not result.is_incomplete and not result.skipped:
             continue
         count += len(result.findings)
         unsure += len(result.unsure)
@@ -371,6 +379,8 @@ def comment(parts: list[web.Part], root: Path, base: str) -> str:
             lines.append(f"- and {len(result.findings) - MAX_ROWS} more")
         for name, reason in (*result.failed, *result.skipped):
             lines.append(f"- Not checked: {_plain(name)}: {_plain(reason)}")
+        for path, reason in result.unparsed:
+            lines.append(f"- Not checked: {_plain(_relative(path, root))}: {_plain(reason)}")
         lines += [f"- Note: {_plain(note)}" for note in result.notes]
         lines.append("")
     if not lines:
@@ -378,6 +388,8 @@ def comment(parts: list[web.Part], root: Path, base: str) -> str:
     title = "nothing that your code uses is gone"
     if count:
         title = f"this breaks {count} thing{'s' * (count != 1)} that your code uses"
+    elif is_open:
+        title = "not everything could be checked"
     elif unsure:
         title = "nothing that your code uses is surely gone"
     head = [MARK, f"### depfloor: {title}", ""]
@@ -856,6 +868,8 @@ def snippets(found: snippet.Report) -> str:
         lines.append(f"looked at {named}")
     count = len(found.problems)
     said = f"{count} problem{'s' * (count != 1)} found" if count else "no made-up names found"
+    if found.is_empty:
+        said = "nothing to check: found no import of a package"
     lines.append(f"{said}; {found.names} name{'s' * (found.names != 1)} checked")
     return "\n".join(map(printable, lines))
 
@@ -877,6 +891,7 @@ def snippets_as_json(found: snippet.Report) -> str:
             for p in found.packages
         ],
         "names": found.names,
+        "complete": found.is_complete,
     }
     return json.dumps(content, indent=2)
 

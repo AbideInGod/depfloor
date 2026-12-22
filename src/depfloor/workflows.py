@@ -41,20 +41,6 @@ UPGRADE = """
         with:
           upgrade: true{path}
 """
-COMMENT = """
-  # Tells in a comment what the new versions in a pull request, such as Dependabot's, break.
-  comment:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v7
-      - uses: AbideInGod/depfloor@v{version}
-        with:
-          comment: true{path}
-"""
 DIFF = """
   # Compares the library with its last release: is the version number high enough?
   diff:
@@ -145,18 +131,17 @@ def _workflow(
 ) -> str:
     several = len(projects) > 1 or projects[0][0] != "."
     given = "\n          all: true" if several else ""
+    given += "\n          comment: true" if comment else ""
     given += "\n          security-tab: true" if security_tab else ""
+    rights = "\n      pull-requests: write" if comment else ""
+    rights += "\n      security-events: write" if security_tab else ""
     text = WORKFLOW.format(
         version=__version__,
         branch=_quoted(_branch(root)),
         check=f"\n        with:{given}" if given else "",
-        rights="\n    permissions:\n      contents: read\n      security-events: write"
-        if security_tab
-        else "",
+        rights=f"\n    permissions:\n      contents: read{rights}" if rights else "",
     )
     text += UPGRADE.format(version=__version__, path="\n          all: true" if several else "")
-    if comment:
-        text += COMMENT.format(version=__version__, path="\n          all: true" if several else "")
     if diff:
         folder, _ = _only(projects, OWN, "--diff")
         path = "" if folder == "." else f"\n          path: {_quoted(folder)}"

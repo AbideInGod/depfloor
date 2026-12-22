@@ -139,6 +139,11 @@ def _add_table(found: Found, target: list[str], name: str, value: Any) -> None:
         target.append(requirement)
 
 
+NOT_FOR_USERS = {
+    "test", "tests", "testing", "lint", "linting", "doc", "docs", "dev", "development",
+}  # fmt: skip
+
+
 # -- Pixi ------------------------------------------------------------------
 
 
@@ -148,7 +153,7 @@ def pixi(content: dict[str, Any]) -> Found:
     _pixi_part(found, found.base, content)
     features = content.get("feature")
     for name, feature in features.items() if isinstance(features, dict) else ():
-        if isinstance(feature, dict) and not re.search(r"test|lint|doc|dev", str(name)):
+        if isinstance(feature, dict) and not NOT_FOR_USERS & set(re.split(r"[-_.]", str(name))):
             extra: list[str] = []
             _pixi_part(found, extra, feature)
             found.extras.append(extra)
@@ -156,6 +161,16 @@ def pixi(content: dict[str, Any]) -> Found:
 
 
 def _pixi_part(found: Found, target: list[str], content: dict[str, Any]) -> None:
+    _pixi_tables(found, target, content)
+    platforms = content.get("target")
+    for each in platforms.values() if isinstance(platforms, dict) else ():
+        if isinstance(each, dict):
+            extra: list[str] = []
+            _pixi_tables(found, extra, each)
+            found.extras.append(extra)
+
+
+def _pixi_tables(found: Found, target: list[str], content: dict[str, Any]) -> None:
     listed = content.get("dependencies")
     for name, value in listed.items() if isinstance(listed, dict) else ():
         details = {"version": value} if isinstance(value, str) else value
