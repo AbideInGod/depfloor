@@ -10,12 +10,27 @@ import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from . import __version__, intercal, lolcode, piet, report, shell, whitespace
+from . import (
+    __version__,
+    age,
+    environments,
+    intercal,
+    lolcode,
+    migrate,
+    notes,
+    piet,
+    report,
+    safest,
+    security,
+    shell,
+    suggest,
+    whitespace,
+)
 from . import diff as compare_versions
 from .baseline import hide_known
 from .baseline import load as load_baseline
 from .baseline import save as save_baseline
-from .check import Result, check
+from .check import UNPARSABLE, Result, check
 from .csharp import check as csharp_check
 from .csharp import project as csharp_project
 from .csharp.registry import DEFAULT_REGISTRY as DEFAULT_NUGET
@@ -24,7 +39,7 @@ from .dart import check as dart_check
 from .dart import project as dart_project
 from .dart.registry import DEFAULT_REGISTRY as DEFAULT_PUB
 from .dart.registry import PubRegistry
-from .fix import fix
+from .fix import fix, write_files
 from .golang import check as go_check
 from .golang import project as go_project
 from .golang.registry import DEFAULT_REGISTRY as DEFAULT_PROXY
@@ -43,7 +58,7 @@ from .php import check as php_check
 from .php import project as php_project
 from .php.registry import DEFAULT_REGISTRY as DEFAULT_PACKAGIST
 from .php.registry import PhpRegistry
-from .project import load_project
+from .project import SUFFIXES, load_project
 from .ruby import check as ruby_check
 from .ruby import project as ruby_project
 from .ruby.registry import DEFAULT_REGISTRY as DEFAULT_RUBYGEMS
@@ -55,6 +70,7 @@ from .rust.registry import CrateRegistry
 from .text import languages as text_languages
 from .text.engine import CONFIG
 from .upgrade import Upgrade, read_lock
+from .usage import find_flags
 
 EPILOG = """\
 examples:
@@ -156,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--summary", type=Path, metavar="FILE", help="also add a table in Markdown to this file"
     )
+    _add_notes(parser)
     parser.add_argument("-v", "--verbose", action="store_true", help="list everything checked")
     parser.add_argument("--version", action="version", version=f"depfloor {__version__}")
     parser.set_defaults(command="check", packages=[])
@@ -179,8 +196,7 @@ def main(argv: list[str] | None = None) -> int:
             from .mcp import serve
 
             return serve(sys.stdin.buffer, sys.stdout.buffer)
-        run = {"when": _when, "diff": _diff, "test": _test, "init": _init}.get(args.command, _run)
-        return run(args)
+        return RUN.get(args.command, _run)(args)
     except ProjectError as exc:
         print(report.printable(f"depfloor: {exc}"), file=sys.stderr)
     except Exception as exc:
@@ -209,9 +225,75 @@ def _upgrade_parser() -> argparse.ArgumentParser:
     )
     _add_common(parser, PACKAGED)
     parser.add_argument("--no-locate", action="store_true", help="fewer downloads")
+    _add_notes(parser)
     parser.add_argument("--strict", action="store_true", help="warnings are problems, too")
     parser.add_argument("--summary", type=Path, metavar="FILE", help="also add a table to a file")
     parser.add_argument("-v", "--verbose", action="store_true", help="list everything checked")
+    return parser
+
+
+def _add_packages(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        *("packages",), nargs="*", metavar="NAME", help="which ones (default: every dependency)"
+    )
+    parser.add_argument("--path", type=Path, help="the project's directory (default: this one)")
+
+
+def _safe_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor safe",
+        description="Find the newest version of each dependency that still has everything your "
+        "code uses.",
+    )
+    _add_packages(parser)
+    _add_common(parser, PACKAGED, ("text", "json"))
+    return parser
+
+
+def _security_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor security",
+        description="List known security holes in the versions of your dependencies, and for each "
+        "the lowest version without them that still has everything your code uses. Asks osv.dev, "
+        f"which gets the names of the packages. For {', '.join(security.ECOSYSTEMS)}.",
+    )
+    _add_packages(parser)
+    _add_common(parser, tuple(security.ECOSYSTEMS), ("text", "json"))
+    return parser
+
+
+def _migrate_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor migrate",
+        description="Change your Python code so that it works with a newer version of a "
+        "dependency: names and keywords that were renamed or moved, and arguments that have to be "
+        "given by name now. Changes only what has one sure replacement, and lists the rest. Shows "
+        "the changes, and only writes them with --write.",
+    )
+    parser.add_argument(
+        *("packages",), nargs="*", metavar="NAME[@VERSION]",
+        help="what you upgrade, such as httpx or numpy@2 (default: every dependency)",
+    )  # fmt: skip
+    parser.add_argument("--path", type=Path, help="the project's directory (default: this one)")
+    parser.add_argument("--write", action="store_true", help="change the files")
+    _add_common(parser, ("python",), ("text", "json"))
+    return parser
+
+
+def _age_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor age",
+        description="Check that the oldest versions you allow follow a rule: the version that you "
+        "require has been out for some months, so that others need not have the newest. "
+        f"For {' and '.join(age.LANGUAGES)}.",
+    )
+    parser.add_argument("--path", type=Path, help="the project's directory (default: this one)")
+    parser.add_argument(
+        "--months", type=int, metavar="N",
+        help="how old it must be (default: min-age-months in [tool.depfloor], or "
+        f"{age.DEFAULT_MONTHS})",
+    )  # fmt: skip
+    _add_common(parser, age.LANGUAGES, ("text", "json"))
     return parser
 
 
@@ -227,11 +309,23 @@ def _when_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _add_common(parser: argparse.ArgumentParser, languages: tuple[str, ...]) -> None:
+def _add_common(
+    parser: argparse.ArgumentParser,
+    languages: tuple[str, ...],
+    formats: tuple[str, ...] = ("text", "json", "github"),
+) -> None:
     keep = argparse.SUPPRESS
-    parser.add_argument("--format", choices=["text", "json", "github"], default=keep)
+    parser.add_argument("--format", choices=formats, default=keep)
     parser.add_argument("--language", choices=languages, default=keep)
     parser.add_argument("--index-url", default=keep, help="another index or registry")
+
+
+def _add_notes(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--notes",
+        action="store_true",
+        help="show what the release notes on GitHub say about what was removed",
+    )
 
 
 def _mcp_parser() -> argparse.ArgumentParser:
@@ -320,12 +414,88 @@ def _init_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {
     "upgrade": _upgrade_parser,
+    "safe": _safe_parser,
+    "migrate": _migrate_parser,
+    "security": _security_parser,
+    "age": _age_parser,
     "when": _when_parser,
     "diff": _diff_parser,
     "test": _test_parser,
     "init": _init_parser,
     "mcp": _mcp_parser,
 }
+
+
+def _of_project(args: argparse.Namespace) -> tuple[Path, str]:
+    root = (args.path or Path()).resolve()
+    if args.language == "auto":
+        _require_project(root)
+        return root, _language(root)
+    return root, args.language
+
+
+def _safe(args: argparse.Namespace) -> int:
+    root, language = _of_project(args)
+    result = _look(root, language, args)
+    answers = safest.find(result)
+    show = report.safe_as_json if args.format == "json" else report.safe_versions
+    print(show(result, answers, root))
+    if any(a.version != a.newest for a in answers):
+        return 1
+    return 2 if _is_incomplete(result) else 0
+
+
+def _security(args: argparse.Namespace) -> int:
+    root, language = _of_project(args)
+    if language not in security.ECOSYSTEMS:
+        names = ", ".join(security.ECOSYSTEMS)
+        raise ProjectError(f"this works for {names}, not for {language}")
+    args.no_locate = True
+    result = _check(root, language, args)
+    found = security.check(result, result.upgrade or Upgrade(), language)
+    show = report.holes_as_json if args.format == "json" else report.holes
+    print(show(result, found, root))
+    if found.unsafe:
+        return 1
+    # Never let a run that looked at nothing seem like a pass.
+    return 2 if found.unknown or result.unparsed or not found.fine else 0
+
+
+def _migrate(args: argparse.Namespace) -> int:
+    root, language = _of_project(args)
+    if language != "python":
+        raise ProjectError(f"this only changes Python code, not {language}")
+    result = _look(root, language, args)
+    flags: set[str] = set()
+    for path in load_project(root).sources:
+        try:
+            flags |= find_flags(path)
+        except UNPARSABLE:
+            continue  # The check says so.
+    found = migrate.plan(result, flags)
+    if args.write:
+        write_files(found.files)
+    show = report.migration_as_json if args.format == "json" else report.migration
+    print(show(found, root, args.write and bool(found.files)))
+    for name, reason in (*result.failed, *((p.name, r) for p, r in result.unparsed)):
+        print(report.printable(f"failed {name}: {reason}"), file=sys.stderr)
+    if found.left or (found.files and not args.write):
+        return 1
+    return 2 if _is_incomplete(result) else 0
+
+
+def _age(args: argparse.Namespace) -> int:
+    root, language = _of_project(args)
+    if language not in age.LANGUAGES:
+        raise ProjectError(f"this works for {' and '.join(age.LANGUAGES)}, not for {language}")
+    months = args.months if args.months is not None else age.configured(root)
+    if not 0 <= months <= age.MAX_MONTHS:
+        raise ProjectError(f"--months must be from 0 to {age.MAX_MONTHS}")
+    found = age.check(root, language, months, args.index_url)
+    print(report.ages_as_json(found) if args.format == "json" else report.ages(found))
+    if any(entry.is_too_new for entry in found.entries):
+        return 1
+    return 2 if found.failed or not found.entries else 0
 
 
 def _diff(args: argparse.Namespace) -> int:
@@ -479,6 +649,8 @@ def _language(root: Path) -> str:
     # Many apps for phones have a Gemfile only for their tools, and a package.json.
     if any(root.glob("*.gemspec")) or (root / "config/application.rb").is_file():
         return "ruby"
+    if any(root.glob("*.py")) and _is_simple(root):
+        return "python"  # Its package.json is for the frontend.
     if (root / "package.json").is_file():
         return "javascript"
     if (root / "Cargo.toml").is_file():
@@ -491,7 +663,23 @@ def _language(root: Path) -> str:
         return "csharp"
     if found := text_languages.languages_of(root):
         return found[0]
-    return _esoteric(root) or "python"
+    return "python" if _is_simple(root) else _esoteric(root) or "python"
+
+
+def _is_simple(root: Path) -> bool:
+    """Whether it is Python code with a list of what it needs, but no package."""
+    if environments.manifest(root) is None and not (root / "pyproject.toml").is_file():
+        return False
+    try:
+        if environments.manifest(root) is None and not table(read_pyproject(root), "tool", "pixi"):
+            return False
+    except ProjectError:
+        return False
+    try:
+        folders = [root, *(f for f in root.iterdir() if f.is_dir() and f.name[0] not in "._")]
+    except OSError:
+        return False
+    return any(any(f.glob(f"*{s}")) for f in folders[:200] for s in SUFFIXES)
 
 
 # Languages whose programs are checked one by one.
@@ -532,6 +720,8 @@ def _languages(root: Path) -> list[str]:
         found.append("csharp")
     if ruby_project.is_project(root):
         found.append("ruby")
+    if "python" not in found and _is_simple(root):
+        found.append("python")
     others = text_languages.languages_of(root)
     return found + [o for o in others if o != "cpp" or not found]
 
@@ -595,7 +785,7 @@ def _near(root: Path, is_project: Callable[[Path], bool]) -> list[str]:
 
 
 def _has_packages(root: Path) -> bool:
-    if any((root / name).is_file() for name in MANIFESTS):
+    if any((root / name).is_file() for name in MANIFESTS) or _is_simple(root):
         return True
     return any(any(root.glob(p)) for p in ("*.csproj", "*.sln", "*.slnx", "*.gemspec")) or bool(
         text_languages.languages_of(root)
@@ -617,7 +807,8 @@ def _require_project(root: Path) -> None:
     else:
         hint = (
             f"looked for {', '.join(MANIFESTS)}, *.gemspec, *.csproj, "
-            "*.rockspec, DESCRIPTION, conanfile.txt, vcpkg.json and CMakeLists.txt"
+            "*.rockspec, DESCRIPTION, conanfile.txt, vcpkg.json and CMakeLists.txt, and for Python "
+            f"code also for {', '.join(environments.FILES[:3])}, pixi.toml and environment.yml"
         )
     raise ProjectError(f"no project found in {root}; {hint}")
 
@@ -625,7 +816,7 @@ def _require_project(root: Path) -> None:
 def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
     locate = not args.no_locate
     upgrade = None
-    if args.command == "upgrade":
+    if args.command in UPGRADES:
         if language in PROGRAMS_ONLY:
             raise ProjectError(f"{language} programs have no dependencies to upgrade")
         upgrade = Upgrade.parse(args.packages)
@@ -714,6 +905,16 @@ def _refuse_ranges(args: argparse.Namespace) -> None:
         raise ProjectError("--between and --fix are only for languages with ranges of versions")
 
 
+def _look(root: Path, language: str, args: argparse.Namespace) -> Result:
+    """Check, and find out what helps with what was found."""
+    result = _check(root, language, args)
+    if not args.no_locate:
+        suggest.advise(result)
+    if args.notes:
+        notes.add(result, language)
+    return result
+
+
 def _run(args: argparse.Namespace) -> int:
     root = args.path.resolve()
     if args.all:
@@ -751,14 +952,14 @@ def _add_summary(file: Path, text: str) -> None:
 
 
 def _check_and_fix(root: Path, language: str, args: argparse.Namespace, base: Path) -> Result:
-    result = _check(root, language, args)
+    result = _look(root, language, args)
     if args.fix and any(f.kind == "too-new" for f in result.findings):
         changes, left = fix(root, language, result)
         # Keep the output of the other formats readable for programs.
         output = sys.stdout if args.format == "text" else sys.stderr
         print(report.fixed(changes, left, base), file=output)
         if changes:
-            result = _check(root, language, args)
+            result = _look(root, language, args)
     return result
 
 
@@ -838,3 +1039,17 @@ def _run_all(root: Path, args: argparse.Namespace) -> int:
         count = f"{len(codes)} project{'s' * (len(codes) != 1)}"
         print(f"{count} checked, {found} problem{'s' * (found != 1)} found{more}")
     return 1 if 1 in codes else max(codes)
+
+
+# Those that compare the versions in use with newer ones.
+UPGRADES = ("upgrade", "safe", "migrate", "security")
+RUN: dict[str, Callable[[argparse.Namespace], int]] = {
+    "when": _when,
+    "diff": _diff,
+    "test": _test,
+    "init": _init,
+    "safe": _safe,
+    "migrate": _migrate,
+    "security": _security,
+    "age": _age,
+}

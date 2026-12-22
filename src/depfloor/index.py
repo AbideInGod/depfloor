@@ -62,6 +62,7 @@ class Archive:
     size: int
     is_wheel: bool
     pure: bool
+    uploaded: str = ""  # when, if the index says so
 
 
 def cache_dir() -> Path:
@@ -93,7 +94,11 @@ class _SafeRedirects(urllib.request.HTTPRedirectHandler):
         self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
     ) -> urllib.request.Request | None:
         check_url(newurl, req.full_url)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        found = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # What signs in to one server is not for another.
+        if found and urlsplit(newurl).netloc != urlsplit(req.full_url).netloc:
+            found.remove_header("Authorization")
+        return found
 
 
 def _receive(response: Any, limit: int, deadline: float) -> bytes:
@@ -113,12 +118,13 @@ def _receive(response: Any, limit: int, deadline: float) -> bytes:
 
 
 def get(
-    url: str, limit: int, headers: dict[str, str] | None = None
+    url: str, limit: int, headers: dict[str, str] | None = None, data: bytes | None = None
 ) -> tuple[bytes, HTTPMessage, str]:
+    """With ``data``, send that, too."""
     check_url(url)
     opener = urllib.request.build_opener(_SafeRedirects)
     agent = {"User-Agent": f"depfloor/{__version__}"}
-    request = urllib.request.Request(url, headers=agent | (headers or {}))
+    request = urllib.request.Request(url, data, agent | (headers or {}))
     deadline = time.monotonic() + MAX_SECONDS
     try:
         for attempt in range(ATTEMPTS):
@@ -297,5 +303,7 @@ def _parse_file(
     size = int(item.get("size") or 0)
     url = urljoin(base, item["url"])
     check_url(url, base)
-    archive = Archive(filename, url, digest, size, kind != SDIST, pure)
+    uploaded = item.get("upload-time")
+    uploaded = uploaded if isinstance(uploaded, str) else ""
+    archive = Archive(filename, url, digest, size, kind != SDIST, pure, uploaded)
     return version, (kind, not pure, size), archive

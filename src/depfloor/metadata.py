@@ -9,9 +9,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from . import environments
 from .files import read_inside, read_source
 from .setup_py import setup_arguments
 
@@ -54,6 +56,8 @@ class Metadata:
     base: list[str] = field(default_factory=list)
     extras: list[list[str]] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)
+    simple: bool = False  # no package, but code with a list of what it needs
+    is_conda: bool = False
 
 
 def strings(value: Any, where: str) -> list[str]:
@@ -94,13 +98,45 @@ def read_metadata(
         return _from_project(root, pyproject)
     if table(pyproject, "tool", "poetry", "dependencies"):
         return _from_poetry(root, table(pyproject, "tool", "poetry"))
-    found = _from_setuptools(root)
+    found = _from_setuptools(root) or _from_environment(root, pyproject)
     if found is None:
         raise ProjectError(
-            f"no dependencies found in {root}: looked for [project] and [tool.poetry] "
-            "in pyproject.toml, setup.cfg and setup.py"
+            f"no dependencies found in {root}: looked for [project], [tool.poetry] and "
+            "[tool.pixi] in pyproject.toml, setup.cfg, setup.py, "
+            f"{', '.join(environments.FILES[:3])}, pixi.toml and environment.yml"
         )
     return found
+
+
+def _from_environment(root: Path, pyproject: dict[str, Any]) -> Metadata | None:
+    """A project that is no package, but has a list of what it needs."""
+    skipped: list[tuple[str, str]] = []
+    name = environments.manifest(root)
+    if name in environments.REQUIREMENTS:
+        return Metadata("", base=_requirements(root, [name], skipped), skipped=skipped, simple=True)
+    try:
+        if name:
+            found = environments.read(root, name)
+        elif settings := table(pyproject, "tool", "pixi"):
+            found = environments.pixi(settings)
+        else:
+            return None
+    except (OSError, ValueError) as exc:
+        raise ProjectError(f"cannot read {name}: {exc}") from exc
+    if found.requires_python:
+        try:
+            SpecifierSet(found.requires_python)
+        except InvalidSpecifier:
+            found.requires_python = ""
+    return Metadata(
+        "",
+        requires_python=found.requires_python,
+        base=found.base,
+        extras=found.extras,
+        skipped=found.skipped,
+        simple=True,
+        is_conda=found.is_conda,
+    )
 
 
 def _from_files(root: Path, pyproject: dict[str, Any], files: list[str]) -> Metadata:

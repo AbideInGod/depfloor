@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from . import notebook
 from .api import AENTER, CALL, ENTER, Call, Symbol, count_tokens, dotted, is_type_checking, names_in
 from .files import read_source
 
@@ -35,6 +36,7 @@ class Usage:
     line: int
     column: int
     guarded: bool = False  # the author handles its absence, or told us to ignore it
+    cell: int = 0  # of a notebook, where ``line`` starts anew in each
 
 
 @dataclass(frozen=True)
@@ -77,12 +79,19 @@ def _parse(source: bytes, path: Path) -> ast.Module:
         return ast.parse(source, str(path))
 
 
+def _source(path: Path) -> tuple[bytes, notebook.Notebook | None]:
+    if path.suffix != notebook.SUFFIX:
+        return read_source(path), None
+    found = notebook.read(path)
+    return found.source.encode("utf-8", "replace"), found
+
+
 def find_flags(path: Path) -> set[str]:
     """Global names that say which version is installed, such as ``NEW = VERSION >= (2, 0)``.
 
     Raises ``SyntaxError`` or ``ValueError`` if the file cannot be parsed.
     """
-    return _flags(_parse(read_source(path), path))
+    return _flags(_parse(_source(path)[0], path))
 
 
 def _flags(tree: ast.Module) -> set[str]:
@@ -143,7 +152,16 @@ def find_usages(path: Path, flags: Set[str] = frozenset()) -> list[Usage]:
 
     Raises ``SyntaxError`` or ``ValueError`` if the file cannot be parsed.
     """
-    source = read_source(path)
+    source, cells = _source(path)
+    usages = find_in(source, path, flags)
+    if cells is None:
+        return usages
+    places = [cells.place(u.line) for u in usages]
+    return [replace(u, cell=c, line=n) for u, (c, n) in zip(usages, places, strict=True)]
+
+
+def find_in(source: bytes, path: Path, flags: Set[str] = frozenset()) -> list[Usage]:
+    """Like ``find_usages``, for code that need not be in the file yet."""
     finder = _Finder(path, _parse(source, path), flags)
     lines = re.split(r"\r\n|\r|\n", source.decode("utf-8", "replace"))
     ignored = {number for number, line in enumerate(lines, 1) if IGNORE_COMMENT.search(line)}

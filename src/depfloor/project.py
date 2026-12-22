@@ -14,10 +14,14 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from . import notebook
 from .metadata import ProjectError, local, read_metadata, read_pyproject, strings, table
 
 PYTHON_MINORS = range(7, 31)
 MAX_REQUIREMENTS = 20_000
+MAX_FOLDERS = 20_000
+MAX_DEPTH = 20
+SUFFIXES = (".py", notebook.SUFFIX)
 NOT_SOURCE = {
     "tests", "test", "testing", "docs", "doc", "examples", "example", "benchmarks",
     "scripts", "tools", "build", "dist", "node_modules", "venv", "env",
@@ -58,6 +62,7 @@ class Project:
     own_modules: set[str] = field(default_factory=set)
     ignore: set[str] = field(default_factory=set)
     skipped: list[tuple[str, str]] = field(default_factory=list)
+    is_conda: bool = False  # some of the dependencies are packages of Conda
 
 
 def load_project(root: Path) -> Project:
@@ -65,7 +70,7 @@ def load_project(root: Path) -> Project:
         raise ProjectError(f"{root} is not a directory")
     pyproject = read_pyproject(root)
     config = table(pyproject, "tool", "depfloor")
-    unknown = set(config) - {"ignore", "source", "exclude", "requirements"}
+    unknown = set(config) - {"ignore", "source", "exclude", "requirements", "min-age-months"}
     if unknown:
         raise ProjectError(f"unknown [tool.depfloor] keys: {', '.join(sorted(unknown))}")
     ignore, source, exclude, requirements = (
@@ -77,7 +82,10 @@ def load_project(root: Path) -> Project:
     name = canonicalize_name(metadata.name)
     pythons = _pythons(metadata.requires_python)
     dependencies, skipped = _dependencies(metadata.base, metadata.extras, name, pythons)
-    sources, own_modules = find_sources(root, name, source, exclude)
+    if metadata.simple and not source:
+        sources, own_modules = _every_source(root, exclude)
+    else:
+        sources, own_modules = find_sources(root, name, source, exclude)
     return Project(
         root=root,
         name=name,
@@ -86,6 +94,7 @@ def load_project(root: Path) -> Project:
         own_modules=own_modules,
         ignore=set(ignore),
         skipped=metadata.skipped + skipped,
+        is_conda=metadata.is_conda,
     )
 
 
@@ -189,6 +198,36 @@ def _dependencies(
     return list(found.values()), skipped
 
 
+def _every_source(root: Path, exclude: list[str]) -> tuple[list[Path], set[str]]:
+    """The code of a project that is no package, wherever it is, and its own modules."""
+    files: list[Path] = []
+    own: set[str] = set()
+    waiting = [(root, 0)]
+    seen = 0
+    while waiting:
+        folder, depth = waiting.pop()
+        seen += 1
+        if seen > MAX_FOLDERS:
+            raise ProjectError(f"more than {MAX_FOLDERS} directories; set tool.depfloor.source")
+        for path in sorted(folder.iterdir()):
+            shown = path.relative_to(root).as_posix()
+            # Links could lead anywhere, or in circles.
+            if path.name[0] == "." or path.is_symlink() or path.is_junction():
+                continue
+            if excluded(shown, exclude):
+                own.add(path.stem)
+            elif path.is_dir():
+                own.add(path.name)
+                skip = NOT_SOURCE - {"scripts", "tools"} | {"site-packages", "__pycache__"}
+                is_other = (path / "pyvenv.cfg").exists() or (path / "conda-meta").exists()
+                if path.name.lower() not in skip and not is_other and depth < MAX_DEPTH:
+                    waiting.append((path, depth + 1))
+            elif path.suffix in SUFFIXES:
+                own.add(path.stem)
+                files.append(path)
+    return sorted(files), own
+
+
 def excluded(path: str, patterns: list[str]) -> bool:
     return any(fnmatchcase(path, p) or path.startswith(p.rstrip("/") + "/") for p in patterns)
 
@@ -201,7 +240,7 @@ def find_sources(
         bases = [root / local(c) for c in configured]
         for base in bases:
             is_outside = not base.resolve().is_relative_to(root.resolve())
-            if is_outside and base.is_file() and base.suffix != ".py":
+            if is_outside and base.is_file() and base.suffix not in SUFFIXES:
                 raise ProjectError(
                     f"tool.depfloor.source has a file outside of the project: {base}"
                 )
@@ -227,7 +266,8 @@ def find_sources(
         for module_path in [base] if is_module else base.iterdir():
             if module_path.suffix == ".py" or (module_path / "__init__.py").is_file():
                 own.add(module_path.stem)
-        for file in [base] if base.is_file() else base.rglob("*.py"):
+        inner = (f for suffix in SUFFIXES for f in base.rglob(f"*{suffix}"))
+        for file in [base] if base.is_file() else inner:
             hidden = any(part.startswith(".") for part in file.relative_to(base).parts)
             shown = file.relative_to(root) if file.is_relative_to(root) else file
             if hidden or excluded(shown.as_posix(), exclude):

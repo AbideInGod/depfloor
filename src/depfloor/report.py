@@ -10,11 +10,14 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from . import age, migrate, security
 from .check import Finding, Result, suggested_floors
 from .diff import Diff
 from .fix import Change
 from .guards import guard
 from .history import History
+from .migrate import Migration
+from .safest import Safe
 from .suite import Run
 from .usage import Usage
 
@@ -67,7 +70,37 @@ def _explain(finding: Finding) -> str:
         text += f"; you use {finding.works}"
     else:
         text += f", which `{finding.declared}` allows"
-    return text + (f"; removed in {finding.boundary}" if finding.boundary else "")
+    if finding.boundary:
+        text += f"; removed in {finding.boundary}"
+    return text + _instead(finding)
+
+
+def _instead(finding: Finding) -> str:
+    if not finding.instead:
+        return ""
+    if finding.instead.is_sure:
+        return f"; use {finding.instead.text} instead"
+    return f"; it has {finding.instead.text}, which may be what you need"
+
+
+def _said(finding: Finding) -> list[str]:
+    lines = []
+    if finding.warned:
+        lines.append(f'{finding.package} {finding.warned_in} says: "{finding.warned}"')
+    note = finding.note
+    if note is None:
+        return lines
+    return [
+        *lines,
+        *(f'{finding.package} {note.version} says: "{line}"' for line in note.lines),
+        note.url,
+    ]
+
+
+def _place(usage: Usage, root: Path, column: bool = True) -> str:
+    cell = f"cell {usage.cell}, line " if usage.cell else ""
+    end = f":{usage.column}" if column else ""
+    return f"{_relative(usage.path, root)}:{cell}{usage.line}{end}"
 
 
 def _warnings(result: Result, root: Path, verbose: bool) -> list[str]:
@@ -75,7 +108,7 @@ def _warnings(result: Result, root: Path, verbose: bool) -> list[str]:
     for text, usages in _warned(result):
         lines.append(f"warning: {text}")
         shown = usages if verbose else usages[:3]
-        lines += [f"    {_relative(u.path, root)}:{u.line}:{u.column}" for u in shown]
+        lines += [f"    {_place(u, root)}" for u in shown]
         if len(shown) < len(usages):
             lines.append(f"    ... and {len(usages) - len(shown)} more")
         lines.append("")
@@ -102,9 +135,10 @@ def text(result: Result, root: Path, verbose: bool = False, guards: bool = False
     for finding in result.findings:
         lines.append(_explain(finding))
         shown = finding.usages if verbose else finding.usages[:3]
-        lines += [f"    {_relative(u.path, root)}:{u.line}:{u.column}" for u in shown]
+        lines += [f"    {_place(u, root)}" for u in shown]
         if len(shown) < len(finding.usages):
             lines.append(f"    ... and {len(finding.usages) - len(shown)} more")
+        lines += [f"    {line}" for line in _said(finding)]
         lines.append("")
         if guards and (code := guard(finding)):
             both = f"To keep the older versions of {finding.package}"
@@ -143,6 +177,7 @@ def text(result: Result, root: Path, verbose: bool = False, guards: bool = False
                 gone = sum(f.package == name for f in result.findings)
                 unsure = sum(package == name for package, _ in result.unsure)
                 lines.append(f"{name} {low} -> {high}: {_problems(gone, unsure)}")
+    lines += [f"note: {note}" for note in result.notes]
     count = len(result.findings)
     summary = "no problems found" if not count else f"{count} problem{'s' * (count != 1)} found"
     if result.known:
@@ -218,7 +253,11 @@ def as_json(result: Result, root: Path) -> str:
 
 
 def _places(usages: list[Usage], root: Path) -> list[dict[str, Any]]:
-    return [{"path": _relative(u.path, root), "line": u.line, "column": u.column} for u in usages]
+    return [
+        {"path": _relative(u.path, root), "line": u.line, "column": u.column}
+        | ({"cell": u.cell} if u.cell else {})
+        for u in usages
+    ]
 
 
 def as_dict(result: Result, root: Path) -> dict[str, Any]:
@@ -237,6 +276,10 @@ def as_dict(result: Result, root: Path) -> dict[str, Any]:
                 "floor_version": str(f.floor) if f.floor else None,
                 "pinned": f.pinned,
                 "guard": guard(f) or None,
+                "instead": f.instead.text if f.instead else None,
+                "instead_is_sure": f.instead.is_sure if f.instead else None,
+                "warning": f.warned or None,
+                "release_notes": asdict(f.note) if f.note else None,
                 "versions_between": [str(v) for v in f.where],
                 "usages": _places(f.usages, root),
             }
@@ -268,6 +311,7 @@ def as_dict(result: Result, root: Path) -> dict[str, Any]:
         "failed": [{"name": n, "reason": r} for n, r in result.failed]
         + [{"name": _relative(p, root), "reason": r} for p, r in result.unparsed],
         "known": result.known,
+        "notes": result.notes,
     }
 
 
@@ -298,7 +342,7 @@ def summary(result: Result, root: Path, title: str = "") -> str:
         for f in result.findings[:MAX_ROWS]:
             first = f.usages[0]
             more = f" and {len(f.usages) - 1} more" if len(f.usages) > 1 else ""
-            place = _cell(f"{_relative(first.path, root)}:{first.line}") + more
+            place = _cell(_place(first, root, column=False)) + more
             cells = (_cell(f.package), _cell(f.declared), _plain(_explain(f)), place)
             lines.append(f"| {' | '.join(cells)} |")
         if len(result.findings) > MAX_ROWS:
@@ -326,19 +370,19 @@ def summary(result: Result, root: Path, title: str = "") -> str:
     return "\n".join([*lines, ""])
 
 
+def _annotation(kind: str, usage: Usage, text: str, root: Path) -> str:
+    place = f"line={usage.line},col={usage.column}"
+    if usage.cell:  # Its lines are not those of the file.
+        place = "line=1"
+        text += f" (cell {usage.cell}, line {usage.line})"
+    file = _escape(_relative(usage.path, root), True)
+    return f"::{kind} file={file},{place},title=depfloor::{_escape(text)}"
+
+
 def github(result: Result, root: Path) -> str:
-    lines = [
-        f"::error file={_escape(_relative(u.path, root), True)},line={u.line},col={u.column},"
-        f"title=depfloor::{_escape(_explain(f))}"
-        for f in result.findings
-        for u in f.usages
-    ]
-    lines += [
-        f"::warning file={_escape(_relative(u.path, root), True)},line={u.line},col={u.column},"
-        f"title=depfloor::{_escape(text)}"
-        for text, usages in _warned(result)
-        for u in usages
-    ]
+    lines = [_annotation("error", u, _explain(f), root) for f in result.findings for u in f.usages]
+    for text_, usages in _warned(result):
+        lines += [_annotation("warning", u, text_, root) for u in usages]
     token = secrets.token_hex(16)  # Nothing in the text can be taken for a command.
     return "\n".join([*lines, f"::stop-commands::{token}", text(result, root), f"::{token}::"])
 
@@ -455,6 +499,227 @@ def diff_as_json(found: Diff) -> str:
         "complete": not found.is_open and not too_little,
         **{key: [asdict(c) for c in getattr(found, key)] for key, _ in PARTS},
         "unsure": found.unsure,
+    }
+    return json.dumps(content, indent=2)
+
+
+def _first_places(usages: list[Usage], root: Path) -> str:
+    more = f" and {len(usages) - 1} more" if len(usages) > 1 else ""
+    return f"{_place(usages[0], root, column=False)}{more}"
+
+
+def safe_versions(result: Result, answers: list[Safe], root: Path) -> str:
+    lines = []
+    for answer in answers:
+        name = answer.package
+        if answer.current == answer.newest:
+            lines.append(f"{name} {answer.current}: is the newest already")
+            continue
+        change = f"{name} {answer.current} -> {answer.version}"
+        if answer.broken is None:
+            unsure = f"not sure about {answer.unsure} name{'s' * (answer.unsure != 1)}"
+            end = unsure if answer.unsure else "has all that you use"
+            lines.append(f"{change}: the newest; {end}")
+            continue
+        if answer.version == answer.current:
+            change = f"{name} {answer.current}: stay"
+        else:
+            change += ": as far as you can go"
+        lines.append(f"{change}; {answer.broken} breaks this:")
+        for finding in answer.findings:
+            extra = _instead(finding)
+            lines.append(f"    {finding.symbol} ({_first_places(finding.usages, root)}){extra}")
+    lines += [f"skipped {name}: {reason}" for name, reason in result.skipped]
+    lines += [f"failed {name}: {reason}" for name, reason in result.failed]
+    lines += [f"failed {_relative(p, root)}: {reason}" for p, reason in result.unparsed]
+    lines += [f"note: {note}" for note in result.notes]
+    lines.append(f"{result.origin}. This finds what is gone, not what behaves differently.")
+    return "\n".join(map(printable, lines))
+
+
+def safe_as_json(result: Result, answers: list[Safe], root: Path) -> str:
+    versions = [
+        {
+            "package": a.package,
+            "current": str(a.current),
+            "safe": str(a.version),
+            "newest": str(a.newest),
+            "breaks_at": str(a.broken) if a.broken else None,
+            "unsure": a.unsure,
+        }
+        for a in answers
+    ]
+    return json.dumps({"versions": versions, **as_dict(result, root)}, indent=2)
+
+
+def holes(result: Result, found: security.Report, root: Path) -> str:
+    lines = []
+    for entry in found.unsafe:
+        count = len(entry.holes)
+        lines.append(
+            f"{entry.package} {entry.version} has {count} known security hole{'s' * (count != 1)}:"
+        )
+        for hole in entry.holes:
+            severity = f" ({hole.severity})" if hole.severity else ""
+            lines.append(f"    {hole.name}{severity}: {hole.summary}")
+        lines += [f"    {line}" for line in _way_out(entry, root)]
+        lines.append("")
+    lines += [f"not looked at {name}: {reason}" for name, reason in found.unknown]
+    lines += [f"failed {_relative(p, root)}: {reason}" for p, reason in result.unparsed]
+    lines += [f"note: {note}" for note in result.notes]
+    unsafe, total = len(found.unsafe), len(found.unsafe) + len(found.fine)
+    said = f"{unsafe} of {total}" if unsafe else f"none of {total}"
+    lines.append(
+        f"{said} dependenc{'y' if total == 1 else 'ies'} with known security holes, by osv.dev; "
+        f"{result.origin}. What dependencies need themselves is not looked at."
+    )
+    return "\n".join(map(printable, lines))
+
+
+def _way_out(entry: security.Unsafe, root: Path) -> list[str]:
+    if entry.fixed is not None:
+        end = " and has all that your code uses" if entry.is_checked else ""
+        end = "; no code imports it" if entry.is_unused else end
+        return [f"=> {entry.fixed} has none of them{end}"]
+    if entry.needed is None:
+        return ["=> no release without a known hole was found"]
+    lines = [f"=> {entry.needed} has none of them, but lacks what your code uses:"]
+    return lines + [
+        f"   {symbol} ({_first_places(places, root)})" for symbol, places in entry.lacks
+    ]
+
+
+def holes_as_json(result: Result, found: security.Report, root: Path) -> str:
+    content = {
+        "unsafe": [
+            {
+                "package": e.package,
+                "version": str(e.version),
+                "holes": [
+                    {
+                        "id": h.name,
+                        "aliases": sorted(h.aliases - {h.name}),
+                        "severity": h.severity or None,
+                        "summary": h.summary,
+                        "url": h.url,
+                    }
+                    for h in e.holes
+                ],
+                "fixed_version": str(e.fixed) if e.fixed else None,
+                "checked_with_code": e.is_checked,
+                "breaking_version": str(e.needed) if e.needed and not e.fixed else None,
+                "breaks": [
+                    {"symbol": str(s), "usages": _places(places, root)}
+                    for s, places in (e.lacks if not e.fixed else [])
+                ],
+            }
+            for e in found.unsafe
+        ],
+        "fine": [{"package": n, "version": str(v)} for n, v in found.fine],
+        "not_looked_at": [{"name": n, "reason": r} for n, r in found.unknown],
+        "failed": [{"name": _relative(p, root), "reason": r} for p, r in result.unparsed],
+        "notes": result.notes,
+    }
+    return json.dumps(content, indent=2)
+
+
+def ages(found: age.Report) -> str:
+    months = f"{found.months} month{'s' * (found.months != 1)}"
+    lines = [f"rule: what you require has been out for at least {months}, so since {found.since}"]
+    count = 0
+    for entry in found.entries:
+        text = f"{entry.package} {entry.declared}"
+        if entry.is_too_new:
+            count += 1
+            rest = f"{_minor(entry.floor)} came out on {entry.released}"
+            if entry.newest is None:
+                rest += ", and there is no older one that would do"
+            else:
+                rest += f"; the rule allows {_minor(entry.newest)} ({entry.newest_date}) or older"
+            lines.append(f"{text}: too new; {rest}")
+        else:
+            lines.append(f"{text}: fine; you may require up to {_minor(entry.newest)}")
+    lines += [f"skipped {name}: {reason}" for name, reason in found.skipped]
+    lines += [f"failed {name}: {reason}" for name, reason in found.failed]
+    checked = len(found.entries)
+    lines.append(
+        f"{count or 'none'} of {checked} dependenc{'y' if checked == 1 else 'ies'} too new"
+    )
+    return "\n".join(map(printable, lines))
+
+
+def _minor(version: Any) -> str:
+    return ".".join(map(str, version.release[:2]))
+
+
+def ages_as_json(found: age.Report) -> str:
+    content = {
+        "months": found.months,
+        "since": str(found.since),
+        "dependencies": [
+            {
+                "package": e.package,
+                "declared": e.declared,
+                "floor": str(e.floor),
+                "released": str(e.released),
+                "too_new": e.is_too_new,
+                "allowed": str(e.newest) if e.newest else None,
+                "allowed_released": str(e.newest_date) if e.newest_date else None,
+            }
+            for e in found.entries
+        ],
+        "skipped": [{"name": n, "reason": r} for n, r in found.skipped],
+        "failed": [{"name": n, "reason": r} for n, r in found.failed],
+    }
+    return json.dumps(content, indent=2)
+
+
+def migration(found: Migration, root: Path, is_written: bool) -> str:
+    lines = migrate.diff(found, root).splitlines()
+    lines += [""] * bool(lines)
+    for done in found.done:
+        newer = done.finding.boundary or done.finding.broken
+        when = f"needs {done.finding.package} {newer} or newer"
+        when = "works with both versions" if done.works_before else when
+        place = _place(done.usage, root, column=False)
+        lines.append(f"{place}: {done.finding.symbol} -> {done.text}; {when}")
+    for left in found.left:
+        place = _place(left.usage, root, column=False)
+        lines.append(f"by hand {place}: {left.finding.symbol}: {left.reason}{_maybe(left)}")
+        if left.finding.warned:
+            lines += [f"    {line}" for line in _said(left.finding)]
+    count = len(found.files)
+    files = f"{count} file{'s' * (count != 1)}"
+    if not found.done:
+        lines.append("nothing that can be changed for sure")
+    elif is_written:
+        lines.append(f"changed {files}; run your tests, and look at the changes before you commit")
+    else:
+        lines.append(f"this would change {files}; add --write to do it")
+    return "\n".join(map(printable, lines))
+
+
+def _maybe(left: migrate.Left) -> str:
+    instead = left.finding.instead
+    return "" if instead is None or instead.is_sure else f"; maybe {instead.text}"
+
+
+def migration_as_json(found: Migration, root: Path, is_written: bool) -> str:
+    def entry(finding: Finding, usage: Usage) -> dict[str, Any]:
+        return {
+            "package": finding.package,
+            "symbol": str(finding.symbol),
+            **_places([usage], root)[0],
+        }
+
+    content = {
+        "written": is_written,
+        "diff": migrate.diff(found, root),
+        "done": [
+            {**entry(d.finding, d.usage), "instead": d.text, "works_before": d.works_before}
+            for d in found.done
+        ],
+        "by_hand": [{**entry(e.finding, e.usage), "reason": e.reason} for e in found.left],
     }
     return json.dumps(content, indent=2)
 

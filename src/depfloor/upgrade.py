@@ -12,6 +12,7 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
+from . import environments
 from .dart.pubspec import locked_versions
 from .files import read_inside
 from .metadata import ProjectError
@@ -21,7 +22,7 @@ MAX_LOCK = 20 * 1024 * 1024
 MAX_PARENTS = 6  # directories above the project that may have its lock file
 TOML_LOCKS = ("uv.lock", "poetry.lock", "pdm.lock", "Cargo.lock")
 LOCKS = {
-    "python": TOML_LOCKS[:3],
+    "python": (*TOML_LOCKS[:3], *environments.LOCKS),
     "rust": TOML_LOCKS[3:],
     "javascript": ("package-lock.json", "npm-shrinkwrap.json"),
     "php": ("composer.lock",),
@@ -55,6 +56,8 @@ class Upgrade:
     targets: dict[str, str | None] = field(default_factory=dict)
     locked: dict[str, list[str]] = field(default_factory=dict)
     lock: str = ""  # the name of the lock file
+    current: dict[str, Any] = field(default_factory=dict)  # what choose() found to be in use
+    known: dict[str, list[Any]] = field(default_factory=dict)  # that and all newer ones
 
     @classmethod
     def parse(cls, requests: Iterable[str]) -> Upgrade:
@@ -88,6 +91,8 @@ class Upgrade:
         """
         every = sorted(known)
         current = self._current(name, allowed, every)
+        self.current[name] = current
+        self.known[name] = [v for v in every if v >= current]
         if not self.wants(name):
             return [current]
         target = self._target(name, every)
@@ -150,17 +155,29 @@ def read_lock(root: Path, language: str) -> tuple[str, dict[str, list[str]]]:
         for name in names:
             if not (folder / name).is_file():
                 continue
+            if name == "requirements.txt" and not (folder / "requirements.in").is_file():
+                continue  # It is not what pip-compile made, but the list itself.
             try:
                 text = read_inside(folder, name, MAX_LOCK).decode("utf-8")
                 if name == "pubspec.lock":
                     content: Any = locked_versions(text)
+                elif name in environments.LOCKS:
+                    content = environments.locked(name, text)
                 else:
                     content = tomllib.loads(text) if name in TOML_LOCKS else json.loads(text)
             except OSError as exc:
                 raise ProjectError(str(exc.strerror or exc)) from exc
             except (ValueError, RecursionError) as exc:
                 raise ProjectError(f"{name} cannot be read") from exc
+            if name in environments.LOCKS:
+                found: dict[str, list[str]] = {}
+                for package, version in content:
+                    if len(version) < 200:
+                        found.setdefault(canonical(package), []).append(version)
+                content = found
             shown = name if folder == root else (folder / name).as_posix()
+            if name in environments.LOCKS:
+                return shown, content
             return shown, _locked(name, content, root.relative_to(folder).as_posix())
     return "", {}
 

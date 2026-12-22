@@ -19,7 +19,7 @@ def note(node: ast.ClassDef | Function) -> str | None:
     """What it says, which may be nothing (""), or None if it is not surely deprecated."""
     for decorator in node.decorator_list:
         call = decorator if isinstance(decorator, ast.Call) else None
-        if _last_name(call.func if call else decorator) == "deprecated":
+        if _last_name(call.func if call else decorator) in ("deprecated", "_deprecated"):
             if call and any(k.arg not in OPTIONS for k in call.keywords):
                 return None
             return _text(call.args[:1] if call else [])

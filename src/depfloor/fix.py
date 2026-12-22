@@ -94,12 +94,12 @@ def fix(root: Path, language: str, result: Result) -> tuple[list[Change], list[s
             f: (before, (copy / f.relative_to(root)).read_bytes())
             for f, before in originals.items()
         }
-        _write({f: pair for f, pair in contents.items() if pair[0] != pair[1]})
+        write_files({f: pair for f, pair in contents.items() if pair[0] != pair[1]})
     changed = {change.name for change in changes}
     return changes, sorted(floors.keys() - changed)
 
 
-def _write(edited: dict[Path, tuple[bytes, bytes]]) -> None:
+def write_files(edited: dict[Path, tuple[bytes, bytes]]) -> None:
     """Replace the content of all files, or of none. The values are ``(before, after)``."""
     written: list[Path] = []
     try:
@@ -568,5 +568,5 @@ def _fix_lolcode(result: Result) -> list[Change]:
             edited[path] = content, (text[:start] + "1.3" + text[end:]).encode("utf-8")
             line = text.count("\n", 0, start) + 1
             changes.append(Change(path, line, "HAI", f"HAI {text[start:end]}", "HAI 1.3"))
-    _write(edited)
+    write_files(edited)
     return changes

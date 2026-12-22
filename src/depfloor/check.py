@@ -46,6 +46,10 @@ class Finding:
     is_far: bool = False
     pinned: bool = False  # ``declared`` is a version, not a range: this is about an upgrade
     reason: str = ""  # why a call does not work, if the function itself exists
+    instead: Any = None  # a Suggestion
+    warned: str = ""  # what the last release that had it says about it
+    warned_in: Any | None = None
+    note: Any = None  # a Note: what the makers say about it
 
 
 @dataclass
@@ -77,6 +81,10 @@ class Result:
     deprecated: list[Deprecated] = field(default_factory=list)
     unlisted: list[Unlisted] = field(default_factory=list)
     origin: str = ""  # where the versions in use come from
+    notes: list[str] = field(default_factory=list)  # what to know about this check
+    releases: dict[str, Releases] = field(default_factory=dict)  # that were compared
+    symbols: Mapping[Any, list[Usage]] = field(default_factory=dict)  # that the code uses
+    upgrade: Upgrade | None = None
 
     def sort(
         self, loaded: Iterable[tuple[str, Releases | Exception | str | None]]
@@ -101,6 +109,7 @@ class Result:
         if upgrade is None:
             return
         self.is_upgrade = True
+        self.upgrade = upgrade
         self.origin = upgrade.origin
         unread = {canonical(name) for name, _ in self.skipped}
         self.is_unmet = not unread.isdisjoint(upgrade.targets)
@@ -181,6 +190,9 @@ class Loaded[V, P]:
         return (versions[0], versions[-1]) if versions else ()
 
 
+OF_CONDA = "packages of Conda were checked with the releases of the same version on PyPI"
+
+
 class PythonReleases(Loaded[Version, Package]):
     """The versions of one dependency that its declared range allows."""
 
@@ -230,6 +242,8 @@ def check(
     upgrade: Upgrade | None = None,
 ) -> Result:
     result = Result(skipped=list(project.skipped))
+    if project.is_conda:
+        result.notes.append(OF_CONDA)
     by_symbol: dict[Symbol, list[Usage]] = defaultdict(list)
     flags: set[str] = set()
     parsed: list[Path] = []
@@ -278,6 +292,8 @@ def check(
         except (TooLargeError, ValueError) as exc:
             return str(exc)
         except (PackageIndexError, ArchiveError) as exc:
+            if project.is_conda and str(exc).startswith("HTTP 404"):
+                return "is not on PyPI, only in a channel of Conda"
             return exc
 
     def load(
@@ -332,6 +348,8 @@ def compare(
     between: bool = False,
 ) -> None:
     """Add a finding for each symbol that only some releases in a range have."""
+    result.releases = {r.name: r for r in ready}
+    result.symbols = by_symbol
     unsure: dict[Any, str] = {}
     for symbol, usages in by_symbol.items():
         possible = [r for r in ready if r.may_have(symbol)]
@@ -570,8 +588,8 @@ def _without_consequences(findings: list[Finding]) -> list[Finding]:
     return list(merged.values())
 
 
-def _position(usage: Usage) -> tuple[Path, int, int, bool]:
-    return usage.path, usage.line, usage.column, usage.guarded
+def _position(usage: Usage) -> tuple[Path, int, int, int, bool]:
+    return usage.path, usage.cell, usage.line, usage.column, usage.guarded
 
 
 def _locate(releases: Releases, finding: Finding) -> None:
