@@ -41,7 +41,11 @@ def _explain(finding: Finding) -> str:
     if finding.kind == "passing":
         text = f"{finding.symbol} exists in {finding.package} {_some(finding.where)}, but neither"
         return f"{text} in the oldest nor in the newest release that `{finding.declared}` allows"
-    text = f"{finding.symbol} no longer exists in {where}, which `{finding.declared}` allows"
+    text = f"{finding.symbol} no longer exists in {where}"
+    if finding.pinned:
+        text += f"; you use {finding.works}"
+    else:
+        text += f", which `{finding.declared}` allows"
     return text + (f"; removed in {finding.boundary}" if finding.boundary else "")
 
 

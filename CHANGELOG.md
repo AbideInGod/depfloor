@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 (2026-12-22)
+
+- Checks Go, Java and C# projects for upgrades: whether what they use is still in the
+  newest release of the same major version of each dependency.
+- Refuses paths to other computers, such as `\\host\share`, in a project's settings, so that
+  checking somebody else's project cannot make Windows sign in there.
+
 ## 0.5.0 (2026-12-21)
 
 - Checks PHP projects: classes, functions, class constants, static methods and named

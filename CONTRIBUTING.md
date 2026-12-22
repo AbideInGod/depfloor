@@ -41,6 +41,9 @@ $ uv run ruff check && uv run ruff format && uv run mypy
 | `rust/project.py`, `registry.py` | Read `Cargo.toml`, and download crates |
 | `rust/usage.py`, `tokens.py` | List the paths the source uses from crates |
 | `rust/crate.py` | Answers "does this crate have this path?" |
+| `pinned.py` | Compares the version in use with newer ones, for Go, Java and C# |
+| `golang/`, `java/`, `csharp/` | `project.py` reads the build files, `registry.py` downloads, `usage.py` lists what the source uses, and `module.py` or `package.py` answers "is it there?" |
+| `java/classfile.py`, `csharp/metadata.py` | Read compiled classes, without loading them |
 | `lolcode.py` | KTHXBYE |
 
 ## The one rule
@@ -55,6 +58,7 @@ $ uv run python benchmarks/accuracy.py
 $ uv run python benchmarks/javascript.py
 $ uv run python benchmarks/rust.py
 $ uv run --with tree-sitter --with tree-sitter-php python benchmarks/php.py
+$ uv run --with tree-sitter --with tree-sitter-go python benchmarks/golang.py
 ```
 
 No finding may be wrong. Try packages that are not in the lists, too: the rules were

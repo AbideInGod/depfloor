@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "depfloor"
-version = "0.5.0"
-description = "Statically check that your Python, JavaScript, PHP or Rust code works with the oldest dependency versions you claim to support"
+version = "0.6.0"
+description = "Statically check that your Python, JavaScript, PHP, Rust, Go, Java or C# code works with the dependency versions that it can get"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = ["packaging>=22"]
-keywords = ["dependencies", "lower-bounds", "compatibility", "static-analysis", "packaging", "npm", "composer", "php", "cargo", "semver"]
+keywords = ["dependencies", "lower-bounds", "compatibility", "static-analysis", "packaging", "npm", "composer", "php", "cargo", "golang", "maven", "nuget", "semver"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",

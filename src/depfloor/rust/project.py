@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..javascript.semver import Range
-from ..metadata import ProjectError, strings, table
+from ..metadata import ProjectError, is_remote, local, strings, table
 from ..project import excluded
 from .registry import parse_requirement
 
@@ -134,13 +134,15 @@ def _targets(root: Path, manifest: dict[str, Any]) -> list[str]:
     found = {"src"}
     for target in targets:
         path = target.get("path") if isinstance(target, dict) else None
-        if isinstance(path, str) and (root / path).resolve().is_relative_to(root.resolve()):
+        if not isinstance(path, str) or is_remote(path):
+            continue
+        if (root / path).resolve().is_relative_to(root.resolve()):
             found.add(Path(path).parent.as_posix())
     return sorted(f for f in found if (root / f).is_dir())
 
 
 def _sources(root: Path, configured: list[str], exclude: list[str]) -> list[Path]:
-    bases = [root / c for c in configured]
+    bases = [root / local(c) for c in configured]
     for base in bases:
         if not base.exists():
             raise ProjectError(f"depfloor.source path does not exist: {base}")

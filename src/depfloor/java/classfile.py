@@ -1,0 +1,98 @@
+"""Read the names in compiled classes."""
+
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass, field
+
+PUBLIC, PRIVATE, PROTECTED, SYNTHETIC = 0x0001, 0x0002, 0x0004, 0x1000
+# How long the entries of the constant pool are, without the tag.
+SIZES = {3: 4, 4: 4, 5: 8, 6: 8, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2, 17: 4, 18: 4,
+         19: 2, 20: 2}  # fmt: skip
+
+
+@dataclass
+class ClassFile:
+    name: str  # with "/" and "$", as in the file
+    is_visible: bool
+    parent: str
+    interfaces: list[str]
+    members: dict[str, bool] = field(default_factory=dict)  # whether others can use them
+    inner: dict[str, bool] = field(default_factory=dict)  # full names
+
+
+def read_class(data: bytes) -> ClassFile:
+    """Raises ``ValueError`` if the file is damaged."""
+    try:
+        return _read(data)
+    except (struct.error, IndexError, KeyError, TypeError) as exc:
+        raise ValueError(f"damaged class file: {exc!r}") from exc
+
+
+def _read(data: bytes) -> ClassFile:
+    magic, _, _, count = struct.unpack_from(">IHHH", data)
+    if magic != 0xCAFEBABE:
+        raise ValueError("not a class file")
+    pool: list[bytes | int | None] = [None] * max(count, 1)
+    position, index = 10, 1
+    while index < count:
+        tag = data[position]
+        if tag == 1:
+            length = int.from_bytes(data[position + 1 : position + 3])
+            pool[index] = data[position + 3 : position + 3 + length]
+            position += 3 + length
+        else:
+            if tag == 7:
+                pool[index] = int.from_bytes(data[position + 1 : position + 3])
+            position += 1 + SIZES[tag]
+            index += tag in (5, 6)  # They take two places.
+        index += 1
+
+    def text(at: int) -> str:
+        found = pool[at]
+        if not isinstance(found, bytes):
+            raise ValueError("damaged class file")
+        return found.decode("utf-8", "replace")
+
+    def class_name(at: int) -> str:
+        found = pool[at] if at else b""
+        return text(found) if isinstance(found, int) else ""
+
+    flags, this, above, interfaces = struct.unpack_from(">HHHH", data, position)
+    position += 8
+    result = ClassFile(
+        class_name(this),
+        bool(flags & PUBLIC),
+        class_name(above),
+        [class_name(i) for i in struct.unpack_from(f">{interfaces}H", data, position)],
+    )
+    position += 2 * interfaces
+    for _ in range(2):  # Fields, then methods.
+        (members,) = struct.unpack_from(">H", data, position)
+        position += 2
+        for _ in range(members):
+            access, name, _, attributes = struct.unpack_from(">HHHH", data, position)
+            position += 8
+            for _ in range(attributes):
+                position += 6 + struct.unpack_from(">I", data, position + 2)[0]
+            if not access & PRIVATE:
+                usable = bool(access & (PUBLIC | PROTECTED)) and not access & SYNTHETIC
+                word = text(name)
+                result.members[word] = usable or result.members.get(word, False)
+    (attributes,) = struct.unpack_from(">H", data, position)
+    position += 2
+    for _ in range(attributes):
+        name, length = struct.unpack_from(">HI", data, position)
+        if text(name) == "InnerClasses":
+            (classes,) = struct.unpack_from(">H", data, position + 6)
+            for number in range(classes):
+                inner, _, word, access = struct.unpack_from(
+                    ">HHHH", data, position + 8 + 8 * number
+                )
+                usable = bool(word and access & (PUBLIC | PROTECTED) and not access & SYNTHETIC)
+                result.inner[class_name(inner)] = usable
+        position += 6 + length
+    if position > len(data):
+        raise ValueError("damaged class file")
+    result.is_visible = result.inner.get(result.name, result.is_visible)
+    return result

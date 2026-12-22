@@ -1,0 +1,85 @@
+"""Read go.mod and find the source files."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Iterator
+from pathlib import Path
+
+from ..metadata import ProjectError
+from ..pinned import PinnedDependency, PinnedProject
+
+NOT_SOURCE = {"vendor", "testdata", "node_modules"}
+IGNORE = re.compile(r"//.*\bdepfloor:\s*ignore\b")
+WORD = re.compile(r'"((?:[^"\\]|\\.)*)"|`([^`]*)`|["`].*|=>|[()\[\],]|[^\s()\[\],"`]+')
+
+
+def directives(text: str) -> Iterator[tuple[list[str], str]]:
+    """The words of each line of a go.mod, with ``require (`` applied, and its comment."""
+    block = ""
+    for line in text.splitlines():
+        # An address such as https:// cannot be in there.
+        code, slashes, comment = line.partition("//")
+        words = [m[1] or m[2] or m[0] for m in WORD.finditer(code)]
+        if block and words == [")"]:
+            block = ""
+        elif len(words) == 2 and words[1] == "(":
+            block = words[0]
+        elif words:
+            yield ([block, *words] if block else words), slashes + comment
+
+
+class GoProject(PinnedProject):
+    module: str = ""
+    excluded: frozenset[tuple[str, str]] = frozenset()
+
+
+def load_project(root: Path) -> GoProject:
+    path = root / "go.mod"
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, ValueError) as exc:
+        raise ProjectError(f"cannot read {path}: {exc}") from exc
+    found: dict[str, str] = {}
+    module, ignore, replaced = "", set(), set()
+    excluded = set()
+    for words, comment in directives(text):
+        match words:
+            case ["module", name]:
+                module = name
+            case ["require", name, version]:
+                found[name] = version
+                if IGNORE.search(comment):
+                    ignore.add(name)
+            case ["exclude", name, version]:
+                excluded.add((name, version))
+            case ["replace", name, *_]:
+                replaced.add(name)
+    if not module:
+        raise ProjectError(f"{path} does not say what the module is called")
+    project = GoProject(
+        root,
+        [PinnedDependency(n, v) for n, v in found.items() if n not in replaced],
+        _sources(root),
+        ignore,
+        [(name, "go.mod replaces it") for name in sorted(replaced & found.keys())],
+    )
+    project.module = module
+    project.excluded = frozenset(excluded)
+    return project
+
+
+def _sources(root: Path) -> list[Path]:
+    files = []
+    for folder, folders, names in os.walk(root):
+        if "go.mod" in names and Path(folder) != root:
+            folders.clear()  # A module of its own.
+            continue
+        folders[:] = [f for f in folders if f not in NOT_SOURCE and f[0] not in "._"]
+        files += [
+            Path(folder) / n
+            for n in names
+            if n.endswith(".go") and not n.endswith("_test.go") and n[0] not in "._"
+        ]
+    return sorted(files)

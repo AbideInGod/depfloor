@@ -41,6 +41,7 @@ class Finding:
     where: list[Any] = field(default_factory=list)  # versions in between that differ
     # Whether all of a major version before ``floor`` may have the symbol, too.
     is_far: bool = False
+    pinned: bool = False  # ``declared`` is a version, not a range: this is about an upgrade
 
 
 @dataclass
@@ -85,6 +86,7 @@ class Releases(Protocol):
     name: str
     declared: str
     versions: list[Any]
+    pinned: bool  # the project names one version, and the others are upgrades
 
     def package(self, version: Any, /) -> Answers: ...
 
@@ -101,6 +103,8 @@ class Releases(Protocol):
 
 class Loaded[V, P]:
     """Keeps the packages that were read, as most are needed more than once."""
+
+    pinned = False
 
     def __init__(self) -> None:
         self._packages: dict[V, P] = {}
@@ -385,13 +389,15 @@ def _unhandled(findings: list[Finding], ignore: set[str]) -> list[Finding]:
 def _compare(releases: Releases, symbol: Any, usages: list[Usage]) -> Finding | None:
     floor, newest = releases.versions[0], releases.versions[-1]
     states = releases.package(floor).state(symbol), releases.package(newest).state(symbol)
-    if states == (State.MISSING, State.EXISTS):
+    if states == (State.MISSING, State.EXISTS) and not releases.pinned:
         kind, broken, works = "too-new", floor, newest
     elif states == (State.EXISTS, State.MISSING):
         kind, broken, works = "removed", newest, floor
     else:
         return None
-    return Finding(releases.name, releases.declared, symbol, kind, broken, works, None, usages)
+    finding = Finding(releases.name, releases.declared, symbol, kind, broken, works, None, usages)
+    finding.pinned = releases.pinned
+    return finding
 
 
 def _without_consequences(findings: list[Finding]) -> list[Finding]:

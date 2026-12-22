@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..metadata import ProjectError
+from ..metadata import ProjectError, local
 from ..project import NOT_SOURCE, excluded
 from .package import Autoload
 from .registry import NOTHING_TO_CHECK, Release
@@ -119,7 +119,7 @@ def _conflict(manifest: dict[str, Any], name: str) -> Constraint | None:
 def find_sources(
     root: Path, manifest: dict[str, Any], configured: list[str], exclude: list[str]
 ) -> list[Path]:
-    bases = [root / c for c in configured]
+    bases = [root / local(c) for c in configured]
     for base in bases:
         if not base.exists():
             raise ProjectError(f"extra.depfloor.source path does not exist: {base}")

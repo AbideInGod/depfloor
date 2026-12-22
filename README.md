@@ -1,11 +1,11 @@
 <h1 align="center">depfloor</h1>
 
-<p align="center"><strong>Find Python, JavaScript, PHP and Rust APIs your dependency versions don't support.</strong></p>
+<p align="center"><strong>Find the APIs that your dependency versions don't support, in eight languages.</strong></p>
 
 <p align="center"><img src="https://raw.githubusercontent.com/AbideInGod/depfloor/main/docs/demo.gif" alt="A terminal: depfloor finds two APIs that are newer than the declared versions, and uvx depfloor --fix raises them" width="820"></p>
 
 <p align="center">
-  <code>Python</code> &nbsp; <code>JavaScript</code> &nbsp; <code>TypeScript</code> &nbsp; <code>PHP</code> &nbsp; <code>Rust</code> &nbsp; <code>Static analysis</code> &nbsp; <code>MIT</code>
+  <code>Python</code> &nbsp; <code>JavaScript</code> &nbsp; <code>TypeScript</code> &nbsp; <code>PHP</code> &nbsp; <code>Rust</code> &nbsp; <code>Go</code> &nbsp; <code>Java</code> &nbsp; <code>C#</code> &nbsp; <code>Static analysis</code> &nbsp; <code>MIT</code>
 </p>
 
 <p align="center">
@@ -15,6 +15,7 @@
   <a href="#javascript">JavaScript</a> &middot;
   <a href="#php">PHP</a> &middot;
   <a href="#rust">Rust</a> &middot;
+  <a href="#upgrades">Go, Java and C#</a> &middot;
   <a href="#ai">Coding agents</a> &middot;
   <a href="#configuration">Configuration</a> &middot;
   <a href="#accuracy">Accuracy</a> &middot;
@@ -33,9 +34,10 @@
 <pre><code class="language-bash">git clone --depth 1 https://github.com/AbideInGod/depfloor
 uvx depfloor depfloor/examples/javascript
 uvx depfloor depfloor/examples/php
+uvx depfloor depfloor/examples/go
 </code></pre>
-<p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP or Rust.</p>
-<p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, or <code>Cargo.toml</code>.</p>
+<p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP, Rust, Go, Java or C#.</p>
+<p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, <code>composer.json</code>, <code>Cargo.toml</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, or a <code>.csproj</code> file.</p>
 <a name="example"></a><h2>Example</h2>
 <p>Litestar 2.25.0 declared <code>anyio&gt;=3</code> but imported <code>anyio.Path</code>. Tests on the latest AnyIO can pass while users on 3.0.0 get an import error. Here is one of the 31 findings from that scan.</p>
 <pre><code class="language-text">anyio.Path does not exist in anyio 3.0.0, which `&gt;=3` allows; added in 3.3.0
@@ -134,6 +136,17 @@ Raise these lower bounds, or guard the newer API:
     src/context.rs:597:20
 </code></pre>
 <p>Cargo picks the newest version by default, so this only hurts users whose <code>Cargo.lock</code> has an older one. In a workspace, run depfloor in the directory of each crate. It does not check method calls such as <code>x.method()</code>, features, or signatures.</p>
+<a name="upgrades"></a><h2>Go, Java and C#</h2>
+<p>The tools of these languages install the version that you name, not the newest, so you notice yourself if it is too low. There, depfloor checks upgrades instead: is what you use still in the newest release of the same major version? You can get that release without asking for it, when another dependency needs it. <code>examples/go</code> uses tablewriter 0.0.5:</p>
+<pre><code class="language-text">github.com/olekukonko/tablewriter.ALIGN_LEFT no longer exists in github.com/olekukonko/tablewriter v1.1.5; you use v0.0.5; removed in v1.0.0
+    main.go:11:21
+</code></pre>
+<ul>
+<li><strong>Go:</strong> packages, and the functions, types, variables, constants and struct fields in them. Versions 0 and 1 have the same import path, so it compares them, too.</li>
+<li><strong>Java:</strong> imported classes and their static members, for direct dependencies from Maven Central in <code>pom.xml</code>, <code>build.gradle</code>, <code>build.gradle.kts</code> and <code>libs.versions.toml</code>. In projects with modules, run it in the directory of each module. Dependencies that a Gradle build only computes are skipped.</li>
+<li><strong>C#:</strong> types and their static members, from NuGet packages. Run it on a <code>.csproj</code> file, or in a directory that has one.</li>
+</ul>
+<p>It does not check methods of objects such as <code>x.method()</code>, signatures, or private packages. It does not read Go tests and dot imports, Kotlin code, or profiles of Maven. <code>--fix</code> and <code>--between</code> do not apply.</p>
 <details>
 <summary>And LOLCODE</summary>
 <p>CAN HAS CHECK? depfloor tells you if a program uses something that is newer than the version it says <code>HAI</code> to.</p>
@@ -153,14 +166,14 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 <summary><strong>Set up GitHub Actions</strong></summary>
 <p>Add these steps to a workflow job to see findings on pull requests.</p>
 <pre><code class="language-yaml">- uses: actions/checkout@v7
-- uses: AbideInGod/depfloor@v0.5.0
+- uses: AbideInGod/depfloor@v0.6.0
 </code></pre>
 </details>
 <details>
 <summary><strong>Set up pre-commit</strong></summary>
 <p>Add this entry under <code>repos:</code> in <code>.pre-commit-config.yaml</code> to run depfloor with <a href="https://pre-commit.com">pre-commit</a>.</p>
 <pre><code class="language-yaml">- repo: https://github.com/AbideInGod/depfloor
-  rev: v0.5.0
+  rev: v0.6.0
   hooks:
     - id: depfloor
 </code></pre>
@@ -187,7 +200,7 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 </tr>
 <tr>
 <td><code>--language NAME</code></td>
-<td>Check <code>python</code>, <code>javascript</code>, <code>php</code>, <code>rust</code> or <code>lolcode</code>, if a directory has more than one.</td>
+<td>Check <code>python</code>, <code>javascript</code>, <code>php</code>, <code>rust</code>, <code>go</code>, <code>java</code>, <code>csharp</code> or <code>lolcode</code>, if a directory has more than one.</td>
 </tr>
 <tr>
 <td><code>--between</code></td>
@@ -207,7 +220,7 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 </tr>
 <tr>
 <td><code>--index-url URL</code></td>
-<td>Use another package index that supports the <a href="https://peps.python.org/pep-0691/">JSON Simple API</a>, another npm registry, or another sparse index of crates.</td>
+<td>Use another package index that supports the <a href="https://peps.python.org/pep-0691/">JSON Simple API</a>, or another registry of the same kind as the usual one of the language.</td>
 </tr>
 <tr>
 <td><code>-v</code></td>
@@ -231,6 +244,7 @@ exclude = [&quot;src/app/_vendor/*&quot;]         # Paths to skip
 requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read your dependencies
 </code></pre>
 <p>For JavaScript, the comment is <code>// depfloor: ignore</code>, and the settings <code>ignore</code>, <code>source</code> and <code>exclude</code> go into <code>"depfloor"</code> in <code>package.json</code>. For PHP, it is the same comment, and the settings go into <code>"depfloor"</code> in the <code>"extra"</code> section of <code>composer.json</code>. For Rust, it is the same comment, and the settings go into <code>[package.metadata.depfloor]</code> in <code>Cargo.toml</code>.</p>
+<p>The comment is the same in Go, Java and C#. In <code>go.mod</code>, it can also stand behind a requirement, to leave out the module. In Java, the settings are properties such as <code>depfloor.ignore</code>, separated by commas, in <code>pom.xml</code> or <code>gradle.properties</code>. In C#, they are the properties <code>DepfloorIgnore</code>, <code>DepfloorSource</code> and <code>DepfloorExclude</code>, separated by semicolons.</p>
 <p>By default, depfloor looks in <code>src/</code> or the package named after your project.</p>
 </details>
 <a name="accuracy"></a><h2>Accuracy</h2>
@@ -266,6 +280,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 <p>For JavaScript, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/javascript.py">another benchmark</a> asks Node.js about every name that an old and the newest release of 44 npm packages export (3 of them would not load). It confirmed 1,112 changes and counted 688 as missed, mostly in CommonJS packages, where any code can add exports and depfloor is careful. It also counts 6 as false, all about default exports: there, depfloor was unsure about one of the two releases, so it would not have reported them. On 50 further packages, the same script counted 702 confirmed, 312 missed and 5 false, for the same reason. We looked at some of those while improving the rules, too, so expect more misses elsewhere.</p>
 <p>For Rust, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/rust.py">a third benchmark</a> asks about 34,313 public names that docs.rs lists for the newest releases of 115 crates. depfloor found 85% of them, was unsure about 15%, and called none missing. This shows that it does not deny what exists. It does not measure how many changes between releases it misses.</p>
 <p>For PHP, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/php.py">a fourth benchmark</a> asks about every name that an independent parser finds in an old and the newest release of 58 Composer packages. Of 270,054 names, depfloor found 99.8%, was unsure about 415, and called none missing. Of 103,304 names that only one of the two releases has, it called 72% missing from the other and was unsure about 25%; the rest are still there in another way, such as through a parent class. In 121 PHP packages it reported three problems. We checked them by hand: all three names really are missing at the lower bound.</p>
+<p>For Go, Java and C#, we asked about names that newest releases do have: <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/golang.py">159,634 names</a> that an independent parser finds in 48 Go modules, 214,786 names from the documentation in 37 NuGet packages, and 185,737 that depfloor itself lists in 33 Java libraries, as we had no second source there. It called none of them missing. In 94 open-source Go projects it found 54 removed names, in 15 of them, and we confirmed each in the source of both versions. In Java and C# projects, findings are rare.</p>
 <p>Some older releases could no longer be imported on the Python version used for verification. Unverified cases count as neither successes nor failures.</p>
 <p><strong>A clean scan cannot guarantee compatibility.</strong> An API can change behavior without changing its name.</p>
 <details>
@@ -276,6 +291,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 <li>In JavaScript: most options, properties of objects, types, many names in CommonJS packages, and imports after unusual text in JSX.</li>
 <li>In PHP: methods of objects, types, attributes, and everything about a package in files that ask which version it is.</li>
 <li>In Rust: methods of values, signatures, and what macros of other crates create.</li>
+<li>In Go, Java and C#: methods of objects, and whatever a new major version removes.</li>
 <li>Dependencies without a lower bound, which depfloor lists as skipped.</li>
 <li>Dependencies that a <code>setup.py</code> computes. depfloor reports an error or lists them as skipped.</li>
 <li>Changes that affect only intermediate releases, unless you use <code>--between</code>.</li>

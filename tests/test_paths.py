@@ -1,0 +1,77 @@
+"""A project must not make Windows sign in to a computer of somebody else."""
+
+import json
+import os
+
+import pytest
+
+from depfloor import cli
+from depfloor.metadata import is_remote
+
+REMOTE = r"\\evil.example\share"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (REMOTE, True),
+        ("//evil.example/share", True),
+        ("\\/evil.example", True),
+        (r"\\?\UNC\evil.example\share", True),
+        (r" \\evil.example", True),
+        ("src/a", False),
+        ("/src", False),
+        (r"src\\a", False),
+    ],
+)
+def test_what_is_remote(path, expected):
+    assert is_remote(path) is expected
+
+
+PYTHON = '[project]\nname = "a"\ndependencies = []\n'
+MANIFESTS = {
+    "source": ("pyproject.toml", f"{PYTHON}[tool.depfloor]\nsource = ['{REMOTE}']"),
+    "requirements": ("pyproject.toml", f"{PYTHON}[tool.depfloor]\nrequirements = ['{REMOTE}']"),
+    "javascript": ("package.json", json.dumps({"depfloor": {"source": [REMOTE]}})),
+    "php": ("composer.json", json.dumps({"extra": {"depfloor": {"source": [REMOTE]}}})),
+    "rust": (
+        "Cargo.toml",
+        f"[package]\nname = 'a'\n[package.metadata.depfloor]\nsource = ['{REMOTE}']",
+    ),
+    "library": ("Cargo.toml", f"[package]\nname = 'a'\n[lib]\npath = '{REMOTE}'"),
+}
+
+
+@pytest.mark.parametrize("kind", MANIFESTS)
+def test_no_other_computer_is_asked(tmp_path, monkeypatch, capsys, kind):
+    name, text = MANIFESTS[kind]
+    (tmp_path / name).write_text(text)
+    real = os.stat
+
+    def stat(path, *args, **kwargs):
+        assert "evil" not in str(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    assert cli.main([str(tmp_path)]) == 2
+    error = capsys.readouterr().err
+    assert "internal error" not in error
+    assert "on another computer" in error or kind == "library"
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (["a.csproj", "package.json"], "csharp"),
+        (["a.sln", "package.json"], "javascript"),
+        (["a.sln", "setup.py"], "python"),
+        (["a.sln"], "csharp"),
+        (["go.mod", "package.json"], "go"),
+        (["pom.xml", "package.json"], "java"),
+        (["build.gradle.kts"], "java"),
+    ],
+)
+def test_which_language(tmp_path, files, expected):
+    for name in files:
+        (tmp_path / name).write_text("")
+    assert cli._language(tmp_path) == expected

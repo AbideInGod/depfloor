@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..metadata import ProjectError
+from ..metadata import ProjectError, local
 from ..project import NOT_SOURCE, excluded
 from .package import SCRIPTS, TYPES
 from .semver import Range
@@ -104,7 +104,7 @@ def _is_source(name: str) -> bool:
 
 
 def find_sources(root: Path, configured: list[str], exclude: list[str]) -> list[Path]:
-    bases = [root / c for c in configured]
+    bases = [root / local(c) for c in configured]
     for base in bases:
         if not base.exists():
             raise ProjectError(f"depfloor.source path does not exist: {base}")

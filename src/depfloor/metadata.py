@@ -29,6 +29,18 @@ class ProjectError(Exception):
     """The project cannot be checked; the message is meant for the user."""
 
 
+def is_remote(path: str) -> bool:
+    """Whether opening it could make Windows sign in to another computer: ``\\\\host\\share``."""
+    return re.match(r"\s*[\\/]{2}", path) is not None
+
+
+def local(path: str) -> str:
+    """The path, which comes from the project, unless it is on another computer."""
+    if is_remote(path):
+        raise ProjectError(f"refusing to open {path}, which is on another computer")
+    return path
+
+
 @dataclass
 class Metadata:
     """Requirements are PEP 508 strings, one list for each extra.
@@ -206,7 +218,7 @@ def _requirements(root: Path, files: list[str], skipped: list[tuple[str, str]]) 
     while pending:
         folder, name = pending.pop()
         try:
-            path = (folder / name).resolve()
+            path = (folder / local(name)).resolve()
             if not path.is_relative_to(top):
                 raise ProjectError(f"refusing to read requirements from {name}")
             if path in seen:

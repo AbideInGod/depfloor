@@ -14,7 +14,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from .metadata import ProjectError, read_metadata, read_pyproject, strings, table
+from .metadata import ProjectError, local, read_metadata, read_pyproject, strings, table
 
 PYTHON_MINORS = range(7, 31)
 MAX_REQUIREMENTS = 20_000
@@ -198,7 +198,7 @@ def find_sources(
 ) -> tuple[list[Path], set[str]]:
     """The source files, and the top-level modules that belong to the project itself."""
     if configured:
-        bases = [root / c for c in configured]
+        bases = [root / local(c) for c in configured]
         for base in bases:
             if not base.exists():
                 raise ProjectError(f"tool.depfloor.source path does not exist: {base}")

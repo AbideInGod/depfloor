@@ -1,6 +1,6 @@
 ---
 name: depfloor
-description: Check that code works with the oldest and newest dependency versions a project allows. Use after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript, PHP or Rust project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
+description: Check that code works with the oldest and newest dependency versions a project allows. Use after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript, PHP, Rust, Go, Java or C# project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
 ---
 
 # depfloor
@@ -16,7 +16,7 @@ uvx depfloor --format json
 ```
 
 Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py`, `package.json`,
-`composer.json` or `Cargo.toml`.
+`composer.json`, `Cargo.toml`, `go.mod`, `pom.xml`, `build.gradle` or a `.csproj` file.
 It needs [uv](https://docs.astral.sh/uv/). In a monorepo, run it once for each package.
 
 | Exit code | Meaning |
@@ -33,6 +33,8 @@ It needs [uv](https://docs.astral.sh/uv/). In a monorepo, run it once for each p
   cannot tell which one the project prefers.
 - `kind: "removed"`: the newest allowed release lacks the symbol. Move to the replacement,
   or add an upper bound. `--fix` does not do this.
+- In Go, Java and C#, a finding is about an upgrade: the code works with the version in use,
+  but not with the newest one of the same major version. Move to the replacement before upgrading.
 - After `--fix`, update the lock file, run the tests, and show the changed ranges.
 - If a finding is wrong because a caller already checks the version, add
   `# depfloor: ignore` (or `// depfloor: ignore`) to that line. Do not ignore a whole

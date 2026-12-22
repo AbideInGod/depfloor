@@ -9,8 +9,20 @@ from pathlib import Path
 
 from . import __version__, lolcode, report
 from .check import Result, check
+from .csharp import check as csharp_check
+from .csharp import project as csharp_project
+from .csharp.registry import DEFAULT_REGISTRY as DEFAULT_NUGET
+from .csharp.registry import NugetRegistry
 from .fix import fix
+from .golang import check as go_check
+from .golang import project as go_project
+from .golang.registry import DEFAULT_REGISTRY as DEFAULT_PROXY
+from .golang.registry import GoRegistry
 from .index import DEFAULT_INDEX, Index
+from .java import check as java_check
+from .java import project as java_project
+from .java.registry import DEFAULT_REGISTRY as DEFAULT_MAVEN
+from .java.registry import MavenRegistry
 from .javascript import check as javascript_check
 from .javascript import project as javascript_project
 from .javascript.registry import DEFAULT_REGISTRY, Registry
@@ -25,6 +37,8 @@ from .rust import project as rust_project
 from .rust.registry import DEFAULT_REGISTRY as DEFAULT_CRATES
 from .rust.registry import CrateRegistry
 
+JAVA = ("pom.xml", "build.gradle", "build.gradle.kts")
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
@@ -37,14 +51,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["text", "json", "github"], default="text")
     parser.add_argument(
         "--language",
-        choices=["auto", "python", "javascript", "rust", "php", "lolcode"],
+        choices=["auto", "python", "javascript", "rust", "php", "go", "java", "csharp", "lolcode"],
         default="auto",
         help="what to check if the directory has several kinds of projects (default: the first)",
     )
     parser.add_argument(
         "--index-url",
         help="another index or registry "
-        f"(default: {DEFAULT_INDEX}, npm's, crates.io's or Packagist's)",
+        f"(default: {DEFAULT_INDEX}, or the usual one of the language)",
     )
     parser.add_argument(
         "--no-locate",
@@ -86,22 +100,30 @@ def main(argv: list[str] | None = None) -> int:
 def _language(root: Path) -> str:
     if root.is_file() and root.suffix in (".lol", ".lols"):
         return "lolcode"
+    if root.suffix == ".csproj" or any(root.glob("*.csproj")):
+        return "csharp"
     if any((root / name).is_file() for name in ("setup.py", "setup.cfg")):
         return "python"
     if (root / "pyproject.toml").is_file():
         # Without dependencies of its own, it may only configure tools.
         content = read_pyproject(root)
         has_project = "project" in content or "poetry" in table(content, "tool")
-        manifests = ("package.json", "Cargo.toml", "composer.json")
+        manifests = ("package.json", "Cargo.toml", "composer.json", "go.mod", *JAVA)
         others = any((root / name).is_file() for name in manifests)
         if has_project or not others:
             return "python"
     if (root / "composer.json").is_file():
         return "php"  # Its package.json is usually for the frontend.
+    if (root / "go.mod").is_file():
+        return "go"
+    if any((root / name).is_file() for name in JAVA):
+        return "java"
     if (root / "package.json").is_file():
         return "javascript"
     if (root / "Cargo.toml").is_file():
         return "rust"
+    if any(root.glob("*.sln")) or any(root.glob("*.slnx")):
+        return "csharp"
     return "lolcode" if any(root.glob("*.lol")) else "python"
 
 
@@ -121,6 +143,26 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
             raise ProjectError('no source files found; set "source" in "extra.depfloor"')
         packagist = PhpRegistry(args.index_url or DEFAULT_PACKAGIST)
         return php_check.check(php, packagist, locate, args.between)
+    if language == "go":
+        module = go_project.load_project(root)
+        _refuse_ranges(args)
+        if not module.sources:
+            raise ProjectError("no source files found")
+        return go_check.check(module, GoRegistry(args.index_url or DEFAULT_PROXY), locate)
+    if language == "java":
+        _refuse_ranges(args)
+        maven = MavenRegistry(args.index_url or DEFAULT_MAVEN)
+        java = java_project.load_project(root, maven)
+        if not java.sources:
+            raise ProjectError("no source files found; set the property depfloor.source")
+        return java_check.check(java, maven, locate)
+    if language == "csharp":
+        _refuse_ranges(args)
+        csharp = csharp_project.load_project(root)
+        if not csharp.sources:
+            raise ProjectError("no source files found; set the property DepfloorSource")
+        nuget = NugetRegistry(args.index_url or DEFAULT_NUGET)
+        return csharp_check.check(csharp, nuget, locate)
     if language == "rust":
         crate = rust_project.load_project(root)
         if not crate.sources:
@@ -131,6 +173,11 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
     if not project.sources:
         raise ProjectError("no source files found; set tool.depfloor.source")
     return check(project, Index(args.index_url or DEFAULT_INDEX), locate, args.between)
+
+
+def _refuse_ranges(args: argparse.Namespace) -> None:
+    if args.between or args.fix:
+        raise ProjectError("--between and --fix are only for languages with ranges of versions")
 
 
 def _run(args: argparse.Namespace) -> int:
