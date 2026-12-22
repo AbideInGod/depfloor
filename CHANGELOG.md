@@ -7,6 +7,7 @@
 - `depfloor when PACKAGE NAME` tells in which release something was added or removed.
 - In Python, finds calls that a function no longer accepts, or does not accept yet: too many
   positional arguments, or a missing one that is required.
+- Checks Ruby gems and applications against the gems they use.
 - Checks the classes that Kotlin code imports.
 - A website with a playground that runs depfloor in the browser, a guide, and the releases
   that added well-known names.

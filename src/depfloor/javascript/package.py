@@ -242,10 +242,7 @@ class JsPackage:
             on_prototype = re.compile(rb"\.prototype\.%b\s*=(?!=)" % word)
             self._set_on_objects[name] = any(
                 data
-                and (
-                    pattern.search(data)
-                    or (b"__proto__" in data and on_prototype.search(data))
-                )
+                and (pattern.search(data) or (b"__proto__" in data and on_prototype.search(data)))
                 for path, data in self.files.items()
                 if path.endswith(SCRIPTS)
             )

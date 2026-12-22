@@ -197,6 +197,7 @@ GUIDE: list[tuple[str, str, str, list[str]]] = [
     ("javascript", "JavaScript and TypeScript",
      "Check what you import from npm packages at both ends of each range.", ["javascript"]),
     ("php", "PHP", "Check what you use from Composer packages.", ["php"]),
+    ("ruby", "Ruby", "Check what you use from gems.", ["ruby"]),
     ("rust", "Rust", "Check the paths that you use from crates.", ["rust"]),
     ("go-java-csharp", "Go, Java and C#",
      "Check whether the newest release still has what you use.", ["upgrades"]),

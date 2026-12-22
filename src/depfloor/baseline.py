@@ -60,7 +60,9 @@ def load(file: Path) -> set[Key]:
             raise ProjectError(f"{file.name} is from another version of depfloor")
         return {
             (
-                *(str(entry[key]) for key in ("package", "symbol", "kind")),
+                str(entry["package"]),
+                str(entry["symbol"]),
+                str(entry["kind"]),
                 str(entry.get("reason", "")),
                 str(path),
             )

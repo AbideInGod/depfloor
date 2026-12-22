@@ -39,6 +39,10 @@ from .php import project as php_project
 from .php.registry import DEFAULT_REGISTRY as DEFAULT_PACKAGIST
 from .php.registry import PhpRegistry
 from .project import load_project
+from .ruby import check as ruby_check
+from .ruby import project as ruby_project
+from .ruby.registry import DEFAULT_REGISTRY as DEFAULT_RUBYGEMS
+from .ruby.registry import GemRegistry
 from .rust import check as rust_check
 from .rust import project as rust_project
 from .rust.registry import DEFAULT_REGISTRY as DEFAULT_CRATES
@@ -69,7 +73,7 @@ class NoSourcesError(ProjectError):
     pass
 
 
-PACKAGED = ("python", "javascript", "rust", "php", "go", "java", "csharp")
+PACKAGED = ("python", "javascript", "rust", "php", "go", "java", "csharp", "ruby")
 JAVA = ("pom.xml", "build.gradle", "build.gradle.kts")
 
 
@@ -254,7 +258,7 @@ def _language(root: Path) -> str:
         has_project = "project" in content or "poetry" in table(content, "tool")
         manifests = ("package.json", "Cargo.toml", "composer.json", "go.mod", *JAVA)
         others = any((root / name).is_file() for name in manifests)
-        if has_project or not others:
+        if has_project or not (others or ruby_project.is_project(root)):
             return "python"
     if (root / "composer.json").is_file():
         return "php"  # Its package.json is usually for the frontend.
@@ -262,10 +266,15 @@ def _language(root: Path) -> str:
         return "go"
     if any((root / name).is_file() for name in JAVA):
         return "java"
+    # Many apps for phones have a Gemfile only for their tools, and a package.json.
+    if any(root.glob("*.gemspec")) or (root / "config/application.rb").is_file():
+        return "ruby"
     if (root / "package.json").is_file():
         return "javascript"
     if (root / "Cargo.toml").is_file():
         return "rust"
+    if ruby_project.is_project(root):
+        return "ruby"
     if any(root.glob("*.sln")) or any(root.glob("*.slnx")):
         return "csharp"
     return _esoteric(root) or "python"
@@ -280,7 +289,7 @@ PROGRAMS = {
 }
 MANIFESTS = (
     *("pyproject.toml", "setup.py", "setup.cfg", "package.json", "composer.json", "Cargo.toml"),
-    *("go.mod", *JAVA),
+    *("go.mod", *JAVA, "Gemfile"),
 )
 
 
@@ -305,6 +314,8 @@ def _languages(root: Path) -> list[str]:
         found.append("java")
     if any(root.glob("*.csproj")):
         found.append("csharp")
+    if ruby_project.is_project(root):
+        found.append("ruby")
     return found
 
 
@@ -357,7 +368,9 @@ def _esoteric(root: Path) -> str | None:
 def _has_project(root: Path) -> bool:
     if any((root / name).is_file() for name in MANIFESTS):
         return True
-    return any(any(root.glob(p)) for p in ("*.csproj", "*.sln", "*.slnx")) or bool(_esoteric(root))
+    return any(any(root.glob(p)) for p in ("*.csproj", "*.sln", "*.slnx", "*.gemspec")) or bool(
+        _esoteric(root)
+    )
 
 
 def _require_project(root: Path) -> None:
@@ -373,7 +386,7 @@ def _require_project(root: Path) -> None:
         more = " and others" if len(near) > 5 else ""
         hint = f"check one of its directories instead: {', '.join(near[:5])}{more}"
     else:
-        hint = f"looked for {', '.join(MANIFESTS)} and *.csproj"
+        hint = f"looked for {', '.join(MANIFESTS)}, *.gemspec and *.csproj"
     raise ProjectError(f"no project found in {root}; {hint}")
 
 
@@ -404,6 +417,14 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
             raise NoSourcesError('no source files found; set "source" in "extra.depfloor"')
         packagist = PhpRegistry(args.index_url or DEFAULT_PACKAGIST)
         return php_check.check(php, packagist, locate, args.between, upgrade)
+    if language == "ruby":
+        if args.fix:
+            raise ProjectError("--fix cannot change a Gemfile or a gemspec yet")
+        gems = ruby_project.load_project(root)
+        if not gems.sources:
+            raise NoSourcesError("no .rb files found in lib, app, config, exe or bin")
+        rubygems = GemRegistry(args.index_url or DEFAULT_RUBYGEMS)
+        return ruby_check.check(gems, rubygems, locate, args.between, upgrade)
     if language == "go":
         module = go_project.load_project(root)
         _refuse_ranges(args)

@@ -5,7 +5,7 @@
 <p align="center"><img src="https://raw.githubusercontent.com/AbideInGod/depfloor/main/docs/demo.gif" alt="A terminal: depfloor finds two APIs that are newer than the declared versions, and uvx depfloor --fix raises them" width="820"></p>
 
 <p align="center">
-  <code>Python</code> &nbsp; <code>JavaScript</code> &nbsp; <code>TypeScript</code> &nbsp; <code>PHP</code> &nbsp; <code>Rust</code> &nbsp; <code>Go</code> &nbsp; <code>Java</code> &nbsp; <code>C#</code> &nbsp; <code>Static analysis</code> &nbsp; <code>MIT</code>
+  <code>Python</code> &nbsp; <code>JavaScript</code> &nbsp; <code>TypeScript</code> &nbsp; <code>PHP</code> &nbsp; <code>Rust</code> &nbsp; <code>Go</code> &nbsp; <code>Java</code> &nbsp; <code>C#</code> &nbsp; <code>Kotlin</code> &nbsp; <code>Ruby</code> &nbsp; <code>Static analysis</code> &nbsp; <code>MIT</code>
 </p>
 
 <p align="center">
@@ -15,6 +15,7 @@
   <a href="#why">Why not just…</a> &middot;
   <a href="#javascript">JavaScript</a> &middot;
   <a href="#php">PHP</a> &middot;
+  <a href="#ruby">Ruby</a> &middot;
   <a href="#rust">Rust</a> &middot;
   <a href="#upgrades">Go, Java and C#</a> &middot;
   <a href="#ai">Coding agents</a> &middot;
@@ -38,12 +39,13 @@
 <pre><code class="language-bash">git clone --depth 1 https://github.com/AbideInGod/depfloor
 uvx depfloor depfloor/examples/javascript
 uvx depfloor depfloor/examples/php
+uvx depfloor depfloor/examples/ruby
 uvx depfloor depfloor/examples/rust
 uvx depfloor depfloor/examples/go
 uvx depfloor depfloor/examples/java
 uvx depfloor depfloor/examples/csharp
 </code></pre>
-<p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP, Rust, Go, Java or C#.</p>
+<p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP, Ruby, Rust, Go, Java, Kotlin or C#.</p>
 <p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, <code>composer.json</code>, <code>Cargo.toml</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, or a <code>.csproj</code> file.</p>
 <a name="example"></a><h2>Example</h2>
 <p>Litestar 2.25.0 declared <code>anyio&gt;=3</code> but imported <code>anyio.Path</code>. Tests on the latest AnyIO can pass while users on 3.0.0 get an import error. Here is one of the 32 findings from that scan.</p>
@@ -150,6 +152,9 @@ httpx.get(proxy=) was added in 0.26.0 (0.25.2 does not have it); httpx 0.29.0 ha
     src/Mail.php:11:20
 </code></pre>
 <p>It reads the packages in <code>require</code> and the source in <code>autoload</code>. PHP code often asks <code>class_exists()</code> or <code>method_exists()</code> and then uses what is there, so depfloor says nothing about a package in files and classes that depend on such a question, and nothing about any package in a file that asks for a <code>VERSION</code>. It does not check method calls such as <code>$x-&gt;method()</code>, types, or PHP's own functions.</p>
+<a name="ruby"></a><h2>Ruby</h2>
+<p>In a directory with a <code>.gemspec</code> or a <code>Gemfile</code>, depfloor checks the classes, modules, constants and simple class methods you use from gems. The example in <code>examples/ruby</code> declares <code>"faraday", "~> 2.0"</code>, but <code>Faraday::TooManyRequestsError</code> was added in 2.7.12.</p>
+<p>depfloor reads these files without running them, so it skips gems whose name or versions are computed, and gems from git, a path or another source. Ruby can define constants while it runs, so depfloor is often unsure: about names that <code>const_missing</code>, <code>const_set</code>, <code>eval</code> or a C extension may add, and about names that the gem defines in another place. It says nothing about a gem in files that ask for its <code>VERSION</code>, or use <code>defined?</code>, <code>const_defined?</code> or <code>respond_to?</code> on it. It does not check methods of objects, and <code>--fix</code> does not apply. If there is a <code>package.json</code> next to a <code>Gemfile</code>, add <code>--language ruby</code>.</p>
 <a name="rust"></a><h2>Rust</h2>
 <p>In a directory with a <code>Cargo.toml</code>, depfloor checks the paths you use from crates: modules, items, macros, enum variants and functions such as <code>Type::new</code>. egui 0.38.1, for example, declares <code>profiling = "1.0"</code>:</p>
 <pre><code class="language-text">profiling::function_scope does not exist in profiling 1.0.0, which `1.0` allows; added in 1.0.16
