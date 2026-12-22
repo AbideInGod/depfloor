@@ -263,6 +263,20 @@ def test_inherited_and_unusual_dependencies(
     assert "each crate" in capsys.readouterr().err
 
 
+def test_sources_outside_of_src(crates: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (crates / "tool").mkdir()
+    (crates / "src/main.rs").replace(crates / "tool/main.rs")
+    (crates / "tool/other").mkdir()
+    (crates / "tool/other/Cargo.toml").write_text("[package]")
+    (crates / "tool/other/lib.rs").write_text("fn f() { lib::unrelated(); }")
+    with (crates / "Cargo.toml").open("a", encoding="utf-8") as file:
+        file.write('[[bin]]\nname = "tool"\npath = "tool/main.rs"\n')
+    assert main([str(crates), "--verbose"]) == 1
+    output = capsys.readouterr().out
+    assert "tool/main.rs:3:18" in output
+    assert "unrelated" not in output
+
+
 def test_changed_download_is_refused(crates: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     registry = CrateRegistry("https://index.test")
     release = registry.releases("lib")[SemVer.parse("1.0.0")]

@@ -99,18 +99,37 @@ def load_project(root: Path) -> RustProject:
         package = str(details.get("package", name))
         found.setdefault(local, RustDependency(local, package, [])).ranges.append(parsed)
     return RustProject(
-        root, list(found.values()), _sources(root, source, exclude), set(ignore), skipped
+        root,
+        list(found.values()),
+        _sources(root, source or _targets(root, manifest), exclude),
+        set(ignore),
+        skipped,
     )
 
 
+def _targets(root: Path, manifest: dict[str, Any]) -> list[str]:
+    """``src``, and the directories of a library and programs that are elsewhere."""
+    programs = manifest.get("bin", [])
+    targets = [table(manifest, "lib"), *(programs if isinstance(programs, list) else [])]
+    found = {"src"}
+    for target in targets:
+        path = target.get("path") if isinstance(target, dict) else None
+        if isinstance(path, str) and (root / path).resolve().is_relative_to(root.resolve()):
+            found.add(Path(path).parent.as_posix())
+    return sorted(f for f in found if (root / f).is_dir())
+
+
 def _sources(root: Path, configured: list[str], exclude: list[str]) -> list[Path]:
-    bases = [root / c for c in configured or ["src"]]
+    bases = [root / c for c in configured]
     for base in bases:
-        if configured and not base.exists():
+        if not base.exists():
             raise ProjectError(f"depfloor.source path does not exist: {base}")
     files = {base for base in bases if base.is_file()}
     for base in bases:
         for folder, folders, names in os.walk(base):
+            if "Cargo.toml" in names and Path(folder) not in (root, base):
+                folders.clear()  # A crate of its own.
+                continue
             folders[:] = [f for f in folders if f not in NOT_SOURCE and not f.startswith(".")]
             files.update(
                 Path(folder) / n for n in names if n.endswith(".rs") and n not in NOT_SOURCE_FILES
