@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 (2026-12-21)
+
+- Checks Rust projects: the paths they use from crates, against the releases that
+  `Cargo.toml` allows. `--fix` works there, too.
+- Follows Python objects to their methods: `client = httpx.Client()`, annotations, `with`,
+  and attributes of `self`.
+- `--between` also checks releases between the oldest and the newest.
+- Checks the options that JavaScript functions are given, where that can be proven.
+- Knows far more about CommonJS packages, and something about compiled Python modules.
+- Star imports only bring what `__all__` lists, so that more of httpx and others is checked.
+
 ## 0.3.0 (2026-12-21)
 
 - Checks JavaScript and TypeScript projects: what they import from npm packages, and

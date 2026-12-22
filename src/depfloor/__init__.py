@@ -1,3 +1,3 @@
 """Statically check that code works across its declared dependency ranges."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

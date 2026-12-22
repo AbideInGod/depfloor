@@ -29,17 +29,23 @@ $ uv run ruff check && uv run ruff format && uv run mypy
 | `javascript/usage.py` | Lists what the source imports from packages |
 | `javascript/package.py`, `commonjs.py` | Answer "does this package export this name?" |
 | `javascript/registry.py` | Lists and downloads npm releases |
+| `javascript/holders.py` | Tells whether code can add to the exports of a module |
+| `javascript/options.py` | Tells which options a function reads |
+| `rust/project.py`, `registry.py` | Read `Cargo.toml`, and download crates |
+| `rust/usage.py`, `tokens.py` | List the paths the source uses from crates |
+| `rust/crate.py` | Answers "does this crate have this path?" |
 | `lolcode.py` | KTHXBYE |
 
 ## The one rule
 
-`Package.state()` and `JsPackage.state()` may answer `UNKNOWN` whenever it likes, but it must never answer
-`MISSING` for something that exists. If a change makes depfloor find more, run the
+`Package.state()`, `JsPackage.state()` and `Crate.state()` may answer `UNKNOWN` whenever they
+like, but must never answer `MISSING` for something that exists. If a change makes depfloor find more, run the
 accuracy benchmark, which installs real releases and compares:
 
 ```console
 $ uv run python benchmarks/accuracy.py
 $ uv run python benchmarks/javascript.py
+$ uv run python benchmarks/rust.py
 ```
 
 No finding may be wrong. Try packages that are not in the lists, too: the rules were
@@ -51,9 +57,9 @@ Each of these is a real gap:
 
 - Classes built by `attrs`: work out their `__init__` keywords.
 - Bundled CommonJS packages, whose exports are often uncertain (`-v` lists them as `missed`).
-- npm workspaces: check all packages at once.
+- npm and Cargo workspaces: check all packages at once.
 - Poetry constraints with alternatives (`^1 || ^2`).
-- Methods called on instances (`client = Client(); client.new_method()`).
+- Rust: compare the parameters of functions, not only their names.
 
 Please open an issue before a large change, and add a test for every behaviour you change.
 AI-assisted contributions are fine if you have understood and tested them yourself.

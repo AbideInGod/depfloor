@@ -1,6 +1,6 @@
 ---
 name: depfloor
-description: Check that code works with the oldest and newest dependency versions a project allows. Use after adding or changing an import, a dependency or a version range in a Python or JavaScript/TypeScript project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
+description: Check that code works with the oldest and newest dependency versions a project allows. Use after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript or Rust project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
 ---
 
 # depfloor
@@ -15,7 +15,8 @@ allows and compares them with what the code uses. It runs none of that code.
 uvx depfloor --format json
 ```
 
-Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py` or `package.json`.
+Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py`, `package.json`
+or `Cargo.toml`.
 It needs [uv](https://docs.astral.sh/uv/). In a monorepo, run it once for each package.
 
 | Exit code | Meaning |
@@ -37,6 +38,7 @@ It needs [uv](https://docs.astral.sh/uv/). In a monorepo, run it once for each p
   `# depfloor: ignore` (or `// depfloor: ignore`) to that line. Do not ignore a whole
   package to make the check pass.
 
-A clean result is not a guarantee. depfloor does not see methods called on instances,
-compiled modules, or changes in behaviour. It lists dependencies without a lower bound as
+A clean result is not a guarantee. depfloor does not see methods of objects whose type
+it cannot tell, most of what compiled modules contain, or changes in behaviour. With
+`--between` it also checks releases between both ends. It lists dependencies without a lower bound as
 skipped.
