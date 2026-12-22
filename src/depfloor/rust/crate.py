@@ -202,6 +202,8 @@ class Crate:
         }
         self.traits: dict[str, set[str]] = defaultdict(set)  # that types implement
         self.own_traits: set[str] = set()
+        self.made: set[str] = set()  # types in calls of macros
+        self.is_in_macro = False
         self.members: dict[str, set[str]] = defaultdict(set)  # of types, from impl blocks
         self.dependencies = self._dependencies()
         self._steps = 0
@@ -405,7 +407,11 @@ class Crate:
             or self.root.dynamic
         ):
             return State.UNKNOWN
-        for trait in self.traits[definition.name] - PLAIN_TRAITS:
+        if definition.name in self.made:
+            return State.UNKNOWN  # Macros such as bitflags! add methods.
+        # Constants and functions of traits are not spelled like variants.
+        is_variant = definition.item.kind == "enum" and re.fullmatch(r"[A-Z]\w*[a-z]\w*", name)
+        for trait in () if is_variant else self.traits[definition.name] - PLAIN_TRAITS:
             if not self._is_own_trait(trait):
                 return State.UNKNOWN  # The trait may have a method with this name.
         return State.UNKNOWN if name.encode() in self.words else State.MISSING
@@ -501,6 +507,8 @@ class _Statement:
             item = Item(kind, public)
             self.module.items[name].append(item)
             self.crate.traits[name] |= self.derives
+            if self.crate.is_in_macro:
+                self.crate.made.add(name)
             start = self.index + 2
             end = self._skip(start, has_value=kind in ("type", "static", "const"))
             if kind == "trait":
@@ -533,7 +541,10 @@ class _Statement:
                 self.module.dynamic |= not known or name == "include"
                 opening = start + position + 2
                 end = closing(self.tokens, opening)
+                before = self.crate.is_in_macro
+                self.crate.is_in_macro |= name != "cfg_if"
                 self.crate._items(self.tokens, opening + 1, end, self.module)
+                self.crate.is_in_macro = before
                 return end + 1
         if text == "{":  # In cfg_if! { if #[cfg(x)] { items } }
             end = closing(self.tokens, start)
