@@ -150,27 +150,39 @@ def _project(
 def find_sources(
     root: Path, configured: list[str], declared: list[str], exclude: list[str]
 ) -> list[Path]:
+    inside = root.resolve()
+
+    def is_inside(path: Path) -> bool:
+        return path.resolve().is_relative_to(inside)
+
     for path in configured:
-        if not (root / local(path)).exists():
+        if not is_inside(root / local(path)):
+            raise ProjectError(f"depfloor.source path is outside of the project: {path}")
+        if not (root / path).exists():
             raise ProjectError(f"depfloor.source path does not exist: {path}")
     bases = [root / path for path in configured]
     if not bases:
-        bases = [root / path for path in declared if (root / local(path)).is_dir()]
-        bases = [base for base in bases if base.resolve().is_relative_to(root.resolve())]
+        bases = [root / local(path) for path in declared]
+        bases = [base for base in bases if is_inside(base) and base.is_dir()]
     if not bases:
         # src/main/java, and what variants of Android apps have besides.
         bases = sorted(p for p in root.glob("src/*/java") if not TESTS.search(p.parent.name))
     if not bases and (root / "src").is_dir():
         bases = [root / "src"]
+    bases = [base for base in bases if is_inside(base)]
     files = {base for base in bases if base.is_file()}
     for base in bases:
         for folder, folders, names in os.walk(base):
             if Path(folder) == root / "src":
                 folders[:] = [f for f in folders if not TESTS.search(f)]
-            folders[:] = [f for f in folders if not f.startswith(".")]
+            # Links to directories are not followed, except for those of this kind.
+            folders[:] = [
+                f for f in folders if not f.startswith(".") and not Path(folder, f).is_junction()
+            ]
             files.update(Path(folder) / name for name in names if name.endswith(".java"))
     return sorted(
         f
         for f in files
-        if not excluded((f.relative_to(root) if f.is_relative_to(root) else f).as_posix(), exclude)
+        if (not f.is_symlink() or is_inside(f))
+        and not excluded((f.relative_to(root) if f.is_relative_to(root) else f).as_posix(), exclude)
     )

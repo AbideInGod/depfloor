@@ -17,6 +17,8 @@ from .project import CsharpProject
 from .registry import NugetRegistry
 from .usage import Found, Reference, declared_types, read_file
 
+MAX_IMPORTED = 1000  # namespaces in one file
+
 
 def check(project: CsharpProject, registry: NugetRegistry, locate: bool = True) -> Result:
     def read(newer: list[PinnedReleases[Any, Any]], result: Result) -> Iterator[Usage]:
@@ -206,6 +208,8 @@ class _Resolver:
 
     def _moved(self, full: str, others: set[str]) -> bool:
         """A type that moved to another imported namespace or package is still found."""
+        if len(others) > MAX_IMPORTED:
+            return True  # Too many to look at, so be careful.
         if any(package.has(other) for package in self.newest for other in others):
             return True
         for current, newest in zip(self.packages, self.newest, strict=True):

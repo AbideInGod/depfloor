@@ -18,7 +18,7 @@ class ClassFile:
     parent: str
     interfaces: list[str]
     members: dict[str, bool] = field(default_factory=dict)  # whether others can use them
-    inner: dict[str, bool] = field(default_factory=dict)  # full names
+    inner: set[str] = field(default_factory=set)  # nested classes, without what is around them
 
 
 def read_class(data: bytes) -> ClassFile:
@@ -48,11 +48,15 @@ def _read(data: bytes) -> ClassFile:
             index += tag in (5, 6)  # They take two places.
         index += 1
 
+    decoded: dict[int, str] = {}  # as many places can name the same long text
+
     def text(at: int) -> str:
-        found = pool[at]
-        if not isinstance(found, bytes):
-            raise ValueError("damaged class file")
-        return found.decode("utf-8", "replace")
+        if at not in decoded:
+            found = pool[at]
+            if not isinstance(found, bytes):
+                raise ValueError("damaged class file")
+            decoded[at] = found.decode("utf-8", "replace")
+        return decoded[at]
 
     def class_name(at: int) -> str:
         found = pool[at] if at else b""
@@ -64,7 +68,11 @@ def _read(data: bytes) -> ClassFile:
         class_name(this),
         bool(flags & PUBLIC),
         class_name(above),
-        [class_name(i) for i in struct.unpack_from(f">{interfaces}H", data, position)],
+        list(
+            dict.fromkeys(
+                class_name(i) for i in struct.unpack_from(f">{interfaces}H", data, position)
+            )
+        ),
     )
     position += 2 * interfaces
     for _ in range(2):  # Fields, then methods.
@@ -81,18 +89,24 @@ def _read(data: bytes) -> ClassFile:
                 result.members[word] = usable or result.members.get(word, False)
     (attributes,) = struct.unpack_from(">H", data, position)
     position += 2
+    inside: dict[str, bool] | None = None
     for _ in range(attributes):
         name, length = struct.unpack_from(">HI", data, position)
         if text(name) == "InnerClasses":
             (classes,) = struct.unpack_from(">H", data, position + 6)
+            if length != 2 + 8 * classes or inside is not None:
+                raise ValueError("damaged class file")
+            inside = {}
             for number in range(classes):
                 inner, _, word, access = struct.unpack_from(
                     ">HHHH", data, position + 8 + 8 * number
                 )
                 usable = bool(word and access & (PUBLIC | PROTECTED) and not access & SYNTHETIC)
-                result.inner[class_name(inner)] = usable
+                inside[class_name(inner)] = usable
         position += 6 + length
     if position > len(data):
         raise ValueError("damaged class file")
-    result.is_visible = result.inner.get(result.name, result.is_visible)
+    inside = inside or {}
+    result.is_visible = inside.pop(result.name, result.is_visible)
+    result.inner = {inner.rpartition("$")[2] for inner in inside}
     return result

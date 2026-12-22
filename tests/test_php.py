@@ -1,6 +1,8 @@
 import hashlib
 import io
 import json
+import time
+import tracemalloc
 import zipfile
 from dataclasses import replace
 
@@ -674,3 +676,111 @@ def test_broken_archives(tmp_path):
     registry.fetch = lambda release: b"PK broken"  # type: ignore[method-assign]
     with pytest.raises(ArchiveError):
         registry.package(registry_module.Release("", "", Autoload()))
+
+
+# -- hostile input -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["a" * 60 + "/!", "a/" + "a" * 60 + "!", "a" * 60])
+def test_long_names_are_refused_quickly(name, tmp_path):
+    with pytest.raises(PackageIndexError, match="invalid package name"):
+        PhpRegistry("https://repo.example/", tmp_path).releases(name)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "class_alias(a," + " " * 200_000 + ";",
+        "class_alias(" + "a" * 400_000 + ");",
+        "class A { use T {" + " as" * 100_000 + "; } }",
+    ],
+    ids=["spaces", "word", "as"],
+)
+def test_hostile_packages_are_read_quickly(code):
+    start = time.monotonic()
+    package({"src/a.php": f"<?php {code}"}).state(PhpSymbol("A", "b", "method"))
+    assert time.monotonic() - start < 15  # It took minutes.
+
+
+def test_nested_version_checks_are_read_quickly(tmp_path):
+    path = tmp_path / "a.php"
+    path.write_text("<?php " + "version_compare(" * 40_000 + ")" * 40_000 + ";")
+    start = time.monotonic()
+    read_file(path)
+    assert time.monotonic() - start < 15
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "use " + "A" * 8_000 + "\\{" + ",".join(f"b{i}" for i in range(8_000)) + "};",
+        "namespace " + "A" * 8_000 + ";" + "".join(f"function b{i}() {{}}" for i in range(8_000)),
+    ],
+    ids=["import", "namespace"],
+)
+def test_long_names_are_not_multiplied(tmp_path, code):
+    path = tmp_path / "a.php"
+    path.write_text(f"<?php {code}")
+    tracemalloc.start()
+    try:
+        with pytest.raises(OSError, match="reliably"):
+            read_file(path)
+        assert tracemalloc.get_traced_memory()[1] < 25_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_too_many_conditions():
+    assert Constraint.parse("||".join(["1.0"] * 60))
+    with pytest.raises(ValueError, match="too many"):
+        Constraint.parse("||".join(["1.0"] * 300))
+
+
+def test_short_listings_do_not_grow(monkeypatch, tmp_path):
+    first = {
+        **{f"k{i}": 0 for i in range(2_000)},
+        "version": "1.0.0",
+        "dist": {"type": "zip", "url": "https://x.example/a.zip"},
+        "autoload": {"psr-4": {f"A{i}\\": "src" for i in range(2_000)}},
+        "require": {f"a/b{i}": "*" for i in range(2_000)},
+    }
+    entries = [first, *({"version": f"1.0.{i}"} for i in range(1, 2_000))]
+    listing = json.dumps({"minified": "composer/2.0", "packages": {"v/lib": entries}}).encode()
+    monkeypatch.setattr(registry_module, "get", lambda url, *_: (listing, {}, url))
+    tracemalloc.start()
+    try:
+        releases = PhpRegistry("https://repo.example/", tmp_path).releases("v/lib")
+        assert tracemalloc.get_traced_memory()[1] < 20_000_000
+    finally:
+        tracemalloc.stop()
+    assert len(releases) == 2_000
+    assert len({id(r.autoload) for r in releases.values()}) == 1
+
+
+@pytest.mark.parametrize("has_checksum", [True, False])
+def test_changed_files_in_the_cache_are_not_used(monkeypatch, tmp_path, has_checksum):
+    good = archive({"lib/src/A.php": "<?php class A {}"})
+    asked = []
+
+    def get(url, limit):
+        asked.append(url)
+        return good, {}, url
+
+    monkeypatch.setattr(registry_module, "get", get)
+    digest = hashlib.sha1(good, usedforsecurity=False).hexdigest() if has_checksum else ""
+    release = registry_module.Release("https://x.example/a.zip", digest, Autoload())
+    registry = PhpRegistry(folder=tmp_path)
+    assert registry.fetch(release) == registry.fetch(release) == good
+    assert len(asked) == 1
+    path = next(p for p in (tmp_path / "composer").iterdir() if not p.suffix)
+    path.write_bytes(b"PK and something else")
+    assert registry.fetch(release) == good and len(asked) == 2
+    if not has_checksum:
+        path.with_suffix(".sha256").unlink()  # as older versions left it
+        assert registry.fetch(release) == good and len(asked) == 3
+
+
+def test_sources_outside_of_the_project_are_refused(project, capsys):
+    root = project("", extra={"extra": {"depfloor": {"source": [".."]}}})
+    assert cli.main([str(root)]) == 2
+    assert "outside of the project" in capsys.readouterr().err

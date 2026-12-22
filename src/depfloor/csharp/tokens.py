@@ -134,7 +134,7 @@ INSIDE_VERBATIM = re.compile(r'\{\{|\}\}|\{|""|"')
 IN_HOLE = re.compile(
     r"""(?P<open>[({\[])|(?P<close>[)}\]])|(?P<raw>\${0,20}+"{3,}+)|(?P<fancy>(?:\$@|@\$|\$)")
     |(?P<plain>@"(?:[^"]|"")*+"|"(?:[^"\\]|\\.)*+"|'(?:[^'\\]|\\.)[^']{0,10}')
-    |(?P<comment>/\*(?:[^*]|\*(?!/))*+\*/)""",
+    |(?P<comment>/\*(?:[^*]|\*(?!/))*+\*/)|(?P<unclosed>/\*|")""",
     re.VERBOSE,
 )
 
@@ -163,6 +163,8 @@ def _skip_hole(text: str, position: int, nested: int) -> int:
             depth -= 1
             if not depth:
                 return position
+        elif match["unclosed"]:
+            return -1  # To go on would mean to look for the end again and again.
         elif match["raw"]:
             quotes = match[0].lstrip("$@")
             end = text.find(quotes, position)

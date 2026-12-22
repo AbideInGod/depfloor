@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -16,6 +17,7 @@ from .version import GoVersion
 DEFAULT_REGISTRY = "https://proxy.golang.org/"
 MODULE = re.compile(r"[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*")
 TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+MAX_QUESTIONS = 300  # about whether a module exists
 MAX_OLD = 20  # versions to skip because they are older than the current one
 MAX_TOTAL_SOURCE = 300 * 1024 * 1024
 
@@ -24,6 +26,8 @@ class GoRegistry:
     def __init__(self, url: str = DEFAULT_REGISTRY, folder: Path | None = None) -> None:
         self.url = url.rstrip("/") + "/"
         self.cache = folder or cache_dir()
+        # Nothing tells whether a cached file is right, so do not mix those of several proxies.
+        self._folder = hashlib.sha256(self.url.encode()).hexdigest()[:16]
         self.excluded: frozenset[tuple[str, str]] = frozenset()  # what go.mod does not allow
         self._lists: dict[str, list[GoVersion]] = {}
         self._modules: dict[str, bool] = {}
@@ -142,6 +146,8 @@ class GoRegistry:
 
     def is_module(self, path: str) -> bool:
         """Whether there is a module of this name; if that is unclear, there is."""
+        if path not in self._modules and len(self._modules) >= MAX_QUESTIONS:
+            return True
         if path not in self._modules:
             try:
                 self._modules[path] = bool(self._newer(path))
@@ -159,7 +165,7 @@ class GoRegistry:
 
     def fetch(self, name: str, version: GoVersion) -> bytes:
         address = f"{self._address(name)}@v/{_escaped(version.text)}.zip"
-        path = self.cache / "go" / _escaped(name) / f"{_escaped(version.text)}.zip"
+        path = self.cache / "go" / self._folder / _escaped(name) / f"{_escaped(version.text)}.zip"
         try:
             data = path.read_bytes()
             if data.startswith(b"PK"):

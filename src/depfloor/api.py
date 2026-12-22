@@ -28,12 +28,21 @@ MAX_TOTAL_SOURCE = 100 * 1024 * 1024
 MAX_UNPACKED = 1024 * 1024 * 1024
 MAX_FILES = 100_000
 MAX_PATH = 500
+MAX_PAX_HEADERS = 100
 MAX_STEPS = 5_000
+MAX_WORDS = 1_000_000  # different ones in a compiled module
+# Python needs up to about 1 kB of memory for each token that it parses.
+MAX_TOKENS = 400_000  # in a module
+MAX_TOTAL_TOKENS = 1_500_000  # in all modules of a package that are looked at
 SOURCE = (".py", ".pyi")
 COMPILED = (".so", ".pyd", ".pyx", ".dylib")
 
 MAX_COMPILED = 64 * 1024 * 1024  # of one compiled module, to look for names
 MAX_TOTAL_COMPILED = 256 * 1024 * 1024
+TOKEN = re.compile(
+    rb"(?s:'{3}.*?'{3}|\"{3}.*?\"{3}|'(?:[^'\\\n]|\\.)*+'?|\"(?:[^\"\\\n]|\\.)*+\"?)"
+    rb"|#[^\n]*|\w+|[^\w\s]"
+)
 WORDS = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{2,}")
 # Cython may compress names, and these can add names that the file does not have.
 # The modules of mypyc only load others, which have the names.
@@ -198,7 +207,12 @@ def read_compiled(path: str, data: bytes) -> Compiled | None:
     stem = path.rsplit("/", 1)[-1].split(".", 1)[0]
     if b"PyInit_" + stem.encode() not in data or any(w in data for w in HIDES_NAMES):
         return None
-    return Compiled(b"\0".join([b"", *sorted(set(WORDS.findall(data))), b""]))
+    words: set[bytes] = set()
+    for match in WORDS.finditer(data):
+        words.add(match[0])
+        if len(words) > MAX_WORDS:
+            return None
+    return Compiled(b"\0".join([b"", *sorted(words), b""]))
 
 
 class Package:
@@ -216,6 +230,10 @@ class Package:
         self._compiled: dict[Path, Compiled] = {}
         self._modules: dict[Path, Module] = {}
         self._steps = 0
+        self._tokens = 0
+        self._bodies: dict[ast.ClassDef, Module] = {}
+        # Roughly how much memory this takes.
+        self.size = sum(len(data) for data in files.values() if data is not None)
         self._changes_exports: bool | None = None
         self._sets_computed: bool | None = None
         self._set_names: set[bytes] | None = None
@@ -297,6 +315,11 @@ class Package:
             module = Module(name, dynamic=is_open)
         # A directory without __init__.py may be shared with other distributions.
         for data in self._sources.get(name, []):
+            tokens = count_tokens(data)
+            self._tokens += tokens
+            if tokens > MAX_TOKENS or self._tokens > MAX_TOTAL_TOKENS:
+                module.dynamic = True
+                continue
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
@@ -447,8 +470,10 @@ class Package:
 
     def _class_member(self, ref: ClassRef, name: str) -> tuple[State, Resolved]:
         self._spend()
-        body = Module(ref.module.name)
-        _collect(ref.node.body, body, False)
+        if ref.node not in self._bodies:
+            self._bodies[ref.node] = Module(ref.module.name)
+            _collect(ref.node.body, self._bodies[ref.node], False)
+        body = self._bodies[ref.node]
         if name in body.bindings:
             options = body.bindings[name]
             only = options[0] if len(options) == 1 else None
@@ -872,6 +897,11 @@ def _collect_dynamic(tree: ast.Module, module: Module) -> None:
         stack += [(child, in_function) for child in ast.iter_child_nodes(node)]
 
 
+def count_tokens(data: bytes) -> int:
+    """About how many there are, for which comments and strings count once."""
+    return sum(1 for _ in TOKEN.finditer(data))
+
+
 def _read_only_namespaces(tree: ast.Module) -> set[ast.AST]:
     """``locals()`` in ``f(locals())`` where the function ``f`` only reads it."""
     functions: dict[str, list[ast.FunctionDef]] = {}
@@ -879,24 +909,30 @@ def _read_only_namespaces(tree: ast.Module) -> set[ast.AST]:
         if isinstance(stmt, ast.FunctionDef):
             functions.setdefault(stmt.name, []).append(stmt)
     harmless: set[ast.AST] = set()
+    readers: dict[str, bool] = {}
+    names: dict[str, set[ast.expr]] | None = None
+    reads: set[ast.expr] = set()
     for stmt in tree.body:
         match stmt:
             case ast.Expr(value=ast.Call(func=ast.Name(id=name), args=[argument], keywords=[])):
                 defined = functions.get(name, [])
-                if len(defined) == 1 and _only_reads_argument(defined[0]):
+                if name not in readers:
+                    readers[name] = len(defined) == 1 and _only_reads_argument(defined[0])
+                if readers[name]:
                     harmless.add(argument)
             case ast.Assign(
                 targets=[ast.Name(id=name)],
                 value=ast.Call(func=ast.Name(id="locals" | "globals" | "vars")) as call,
             ):
                 # `names = locals()`, and then only `names["x"]`.
-                uses = {n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name}
-                reads = {
-                    n.value
-                    for n in ast.walk(tree)
-                    if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load)
-                }
-                if uses - reads == {stmt.targets[0]}:
+                if names is None:
+                    names = {}
+                    for n in ast.walk(tree):
+                        if isinstance(n, ast.Name):
+                            names.setdefault(n.id, set()).add(n)
+                        elif isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load):
+                            reads.add(n.value)
+                if names[name] - reads == {stmt.targets[0]}:
                     harmless.add(call)
     return harmless
 
@@ -1065,6 +1101,11 @@ def _strings(node: ast.expr) -> set[str] | None:
 # -- reading archives ------------------------------------------------------
 
 
+def _unreadable(exc: Exception) -> ArchiveError:
+    """Without the message, as it can quote any text that the archive's author chose."""
+    return ArchiveError(f"unreadable archive ({type(exc).__name__})")
+
+
 class _Files:
     """Collects sources while bounding how much a hostile archive can unpack."""
 
@@ -1097,20 +1138,27 @@ class _Files:
         self.files[path] = data
 
 
+def open_zip(data: bytes) -> zipfile.ZipFile:
+    """Refuses archives with so many files that only listing them takes much memory."""
+    if data.count(b"PK\x01\x02") > 2 * MAX_FILES:
+        raise ArchiveError("archive has too many files or too long paths")
+    return zipfile.ZipFile(io.BytesIO(data))
+
+
 def read_zip(
     data: bytes, source: tuple[str, ...], limit: int = MAX_TOTAL_SOURCE
 ) -> dict[str, bytes | None]:
     """The content of the files that end with ``source``."""
     found = _Files(source, source, limit)
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with open_zip(data) as archive:
             for info in archive.infolist():
                 known = info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                 if found.wants_data(info.filename, info.file_size) and known:
                     with archive.open(info) as handle:
                         found.add(info.filename, handle.read(info.file_size))
     except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError, ValueError) as exc:
-        raise ArchiveError(f"unreadable archive: {exc}") from exc
+        raise _unreadable(exc) from exc
     return found.files
 
 
@@ -1118,7 +1166,7 @@ def _read_zip(data: bytes) -> dict[str, bytes | None]:
     found = _Files()
     compiled = 0
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with open_zip(data) as archive:
             # Modules may get names from libraries, except from those of other projects.
             libraries = any(
                 SHARED_LIBRARY.search(n) and not re.search(r"\.(?:libs|dylibs)/", n)
@@ -1144,7 +1192,7 @@ def _read_zip(data: bytes) -> dict[str, bytes | None]:
                     if words is not None:
                         found.add(info.filename, words)
     except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError, ValueError) as exc:
-        raise ArchiveError(f"unreadable archive: {exc}") from exc
+        raise _unreadable(exc) from exc
     return found.files
 
 
@@ -1182,14 +1230,17 @@ def read_tar(
             tarfile.open(fileobj=stream, mode="r:") as archive,
         ):
             for count, member in enumerate(archive):
-                if count > MAX_FILES:
+                # What is in a global header is copied for each file.
+                if count > MAX_FILES or len(archive.pax_headers) > MAX_PAX_HEADERS:
                     raise ArchiveError("archive has too many files or too long paths")
                 if member.isfile() and found.wants_data(member.name, member.size):
                     handle = archive.extractfile(member)
                     if handle:
                         found.add(member.name, handle.read())
-    except (tarfile.TarError, zlib.error, OSError, EOFError, ValueError) as exc:
-        raise ArchiveError(f"unreadable archive: {exc}") from exc
+    except ArchiveError:
+        raise
+    except (tarfile.TarError, zlib.error, OSError, EOFError, ValueError, RecursionError) as exc:
+        raise _unreadable(exc) from exc
     return found.files
 
 

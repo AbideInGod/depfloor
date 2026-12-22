@@ -27,7 +27,7 @@ class NpmReleases(Loaded[SemVer, JsPackage]):
         self.tarballs, latest = registry.releases(dependency.name)
         allowed = sorted({v for r in dependency.ranges for v in r.filter(self.tarballs)})
         # npm installs the release tagged "latest", if the range allows it.
-        self.versions = [v for v in allowed if latest not in allowed or v <= latest]
+        self.versions = [v for v in allowed if v <= latest] if latest in allowed else allowed
 
     def load(self, version: SemVer) -> JsPackage:
         return self.registry.package(self.tarballs[version])

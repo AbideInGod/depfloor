@@ -12,6 +12,7 @@ from typing import Any
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from .files import read_inside, read_source
 from .setup_py import setup_arguments
 
 HINT = "if they are in requirements files, list those in tool.depfloor.requirements"
@@ -75,7 +76,7 @@ def table(parent: dict[str, Any], *keys: str) -> dict[str, Any]:
 def read_pyproject(root: Path) -> dict[str, Any]:
     path = root / "pyproject.toml"
     try:
-        content: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
+        content: dict[str, Any] = tomllib.loads(read_inside(root, path.name).decode("utf-8"))
         return content
     except FileNotFoundError:
         return {}
@@ -224,7 +225,7 @@ def _requirements(root: Path, files: list[str], skipped: list[tuple[str, str]]) 
             if path in seen:
                 continue
             seen.add(path)
-            content = path.read_text(encoding="utf-8-sig")
+            content = read_source(path).decode("utf-8-sig")
         except (OSError, ValueError) as exc:
             raise ProjectError(f"cannot read requirements from {name!r}: {exc}") from exc
         included = []
@@ -331,7 +332,7 @@ def _poetry_platform(platform: str) -> str:
 def poetry_versions(constraint: str) -> list[str]:
     """Translate Poetry's version syntax to PEP 440, one item for each ``||`` part."""
     alternatives = []
-    for alternative in re.split(r"\s*\|\|?\s*", constraint.strip()):
+    for alternative in re.split(r"\s*\|\|?\s*", " ".join(constraint.split())):
         parts = re.split(r"\s*,\s*|\s+", re.sub(r"([<>=!~^])\s+", r"\1", alternative))
         alternatives.append(",".join(filter(None, map(_poetry_version, parts))))
     return alternatives
@@ -434,7 +435,7 @@ def _setup_py(root: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
-        arguments = setup_arguments(path.read_bytes())
+        arguments = setup_arguments(read_inside(root, path.name))
     except (OSError, SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         raise ProjectError(f"cannot read setup.py: {exc}; {HINT}") from exc
     if arguments is None:
@@ -448,8 +449,12 @@ def _setup_cfg(root: Path, skipped: list[tuple[str, str]]) -> dict[str, Any] | N
         return None
     parser = configparser.RawConfigParser()
     try:
-        parser.read_string(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, configparser.Error) as exc:
+        parser.read_string(read_inside(root, path.name).decode("utf-8"))
+    except configparser.Error as exc:
+        # The whole message would quote the lines.
+        lines = [number for number, _ in getattr(exc, "errors", [])] or [getattr(exc, "lineno", 0)]
+        raise ProjectError(f"cannot read setup.cfg: line {lines[0]} is invalid") from exc
+    except (OSError, UnicodeDecodeError) as exc:
         raise ProjectError(f"cannot read setup.cfg: {exc}") from exc
 
     def section(name: str) -> dict[str, str]:

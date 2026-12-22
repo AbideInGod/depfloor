@@ -200,6 +200,11 @@ def find_sources(
     if configured:
         bases = [root / local(c) for c in configured]
         for base in bases:
+            is_outside = not base.resolve().is_relative_to(root.resolve())
+            if is_outside and base.is_file() and base.suffix != ".py":
+                raise ProjectError(
+                    f"tool.depfloor.source has a file outside of the project: {base}"
+                )
             if not base.exists():
                 raise ProjectError(f"tool.depfloor.source path does not exist: {base}")
     elif (root / "src").is_dir():
@@ -216,6 +221,8 @@ def find_sources(
     files = set()
     own = set()
     for base in bases:
+        # A link could lead to a file that belongs to neither.
+        inside = (root.resolve(), base.resolve())
         is_module = base.is_file() or (base / "__init__.py").is_file()
         for module_path in [base] if is_module else base.iterdir():
             if module_path.suffix == ".py" or (module_path / "__init__.py").is_file():
@@ -223,6 +230,8 @@ def find_sources(
         for file in [base] if base.is_file() else base.rglob("*.py"):
             hidden = any(part.startswith(".") for part in file.relative_to(base).parts)
             shown = file.relative_to(root) if file.is_relative_to(root) else file
-            if not hidden and not excluded(shown.as_posix(), exclude):
+            if hidden or excluded(shown.as_posix(), exclude):
+                continue
+            if any(file.resolve().is_relative_to(folder) for folder in inside):
                 files.add(file)
     return sorted(files), own

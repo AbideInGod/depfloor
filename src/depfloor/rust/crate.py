@@ -14,12 +14,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..api import State
-from .tokens import Token, Tokens, closing, tokenize, use_tree
+from .tokens import Token, Tokens, TooComplexError, closing, tokenize, use_tree
 
 Path = tuple[str, ...]
 MAX_DEPTH = 3  # crates that pass on names of other crates
 MAX_STEPS = 5_000
 MAX_NESTED = 50
+MAX_MACROS = 10  # calls of macros inside of each other
+MAX_STATEMENTS = 1_000_000  # in a crate
+MAX_WORDS = 2_000_000
 
 STANDARD = {"std", "core", "alloc", "proc_macro", "test"}
 # Text in these can make names that are written nowhere.
@@ -189,10 +192,6 @@ Entity = Module | Definition | Foreign | None
 Resolver = Callable[[str, str], "Crate | None"]
 
 
-class _TooComplexError(Exception):
-    pass
-
-
 class Crate:
     def __init__(
         self, files: dict[str, bytes | None], resolver: Resolver = lambda name, declared: None
@@ -207,8 +206,15 @@ class Crate:
         ]
         self.unread = any(d is None and p.endswith(".rs") for p, d in files.items())
         self.composes = self.unread or any(COMPOSERS.search(d) for d in sources)
+        self.size = sum(len(data) for data in files.values() if data)  # roughly, in memory
         self.includes = any(b"include!" in d for d in sources)
-        self.words = {w for d in sources for w in re.findall(rb"[^\W\d]\w*", d)}
+        self.words: set[bytes] = set()
+        for source in sources:
+            self.words.update(re.findall(rb"[^\W\d]\w*", source))
+            if len(self.words) > MAX_WORDS:
+                self.composes = True  # So nobody looks for words.
+                self.words.clear()
+                break
         self.macros = {
             m.decode() for d in sources for m in re.findall(rb"macro_rules!\s*([^\W\d]\w*)", d)
         }
@@ -224,7 +230,8 @@ class Crate:
         self.traits: dict[str, set[str]] = defaultdict(set)  # that types implement
         self.own_traits: set[str] = set()
         self.made: set[str] = set()  # types in calls of macros
-        self.is_in_macro = False
+        self.macro_depth = 0
+        self.statements = 0
         self.members: dict[str, set[str]] = defaultdict(set)  # of types, from impl blocks
         self.dependencies = self._dependencies()
         self._steps = 0
@@ -291,12 +298,15 @@ class Crate:
         self.loading.append(path)
         try:
             self._items(tokens, 0, len(tokens), module)
-        except RecursionError:
+        except (RecursionError, TooComplexError):
             self.unsure = True
         self.loading.pop()
 
     def _items(self, tokens: Tokens, index: int, end: int, module: Module) -> None:
         while index < end:
+            self.statements += 1
+            if self.statements > MAX_STATEMENTS:
+                raise TooComplexError("too many statements")
             index = _Statement(self, tokens, index, end, module).read()
 
     def add_module(
@@ -329,7 +339,7 @@ class Crate:
         self._steps = 0
         try:
             return self._state(symbol.path[1:], 0)
-        except (_TooComplexError, RecursionError):
+        except (TooComplexError, RecursionError):
             return State.UNKNOWN
 
     def _state(self, path: Path, depth: int) -> State:
@@ -363,9 +373,9 @@ class Crate:
     def _lookup(
         self, module: Module, name: str, public: bool, depth: int, seen: set[int]
     ) -> tuple[State, Entity]:
-        self._steps += 1
+        self._steps += 1 + len(module.items.get(name, ())) // 100
         if self._steps > MAX_STEPS:
-            raise _TooComplexError
+            raise TooComplexError
         if id(module) in seen:
             return State.MISSING, None
         seen.add(id(module))
@@ -567,6 +577,7 @@ class _Statement:
         start = self.index
         while self._text() in QUALIFIERS or self._is_string():
             self.index += 1
+        qualifier = self.index - 1  # the last one
         if self._text() == "{" and self.index > start:  # extern "C" { ... }
             end = closing(self.tokens, self.index)
             self.crate._items(self.tokens, self.index + 1, end, self.module)
@@ -581,7 +592,7 @@ class _Statement:
             item = Item(kind, public)
             self.module.items[name].append(item)
             self.crate.traits[name] |= self.derives
-            if self.crate.is_in_macro or self.is_outside:
+            if self.crate.macro_depth or self.is_outside:
                 self.crate.made.add(name)
             start = self.index + 2
             end = self._skip(start, has_value=kind in ("type", "static", "const"))
@@ -593,7 +604,8 @@ class _Statement:
             elif kind == "trait" and self.tokens[min(end, len(self.tokens)) - 1].text == "}":
                 item.members.update(self._functions(end - 1))
             return end
-        return self._macro(start)
+        # The last qualifier can belong to something else, such as `extern crate`.
+        return qualifier if qualifier > start else self._macro(start)
 
     def _is_string(self) -> bool:
         return self.index < self.end and self.tokens[self.index].kind == "string"
@@ -622,11 +634,14 @@ class _Statement:
                         # An attribute that the macro puts somewhere: m!(derive(X), Name)
                         if self.tokens[index].text == "derive":
                             self.module.dynamic |= self.tokens[index - 1].text != "["
-                before = self.crate.is_in_macro
-                self.crate.is_in_macro |= name != "cfg_if"
+                self.crate.macro_depth += name != "cfg_if"
+                if self.crate.macro_depth > MAX_MACROS:
+                    raise TooComplexError("too many macros inside of each other")
                 self.crate._items(self.tokens, opening + 1, end, self.module)
-                self.crate.is_in_macro = before
+                self.crate.macro_depth -= name != "cfg_if"
                 return end + 1
+            if position:
+                return start + position
         if text == "{":  # In cfg_if! { if #[cfg(x)] { items } }
             end = closing(self.tokens, start)
             self.crate._items(self.tokens, start + 1, end, self.module)
@@ -642,7 +657,7 @@ class _Statement:
         self._read_attribute(self.tokens[bracket + 1 : end])
         self.index = end + 1
 
-    def _read_attribute(self, inside: list[Token]) -> None:
+    def _read_attribute(self, inside: list[Token], depth: int = 0) -> None:
         if inside and inside[0].text == "$":
             return  # In a macro: whoever calls it writes the attribute.
         names = [t.text for t in inside if t.kind == "name"]
@@ -658,13 +673,13 @@ class _Statement:
         elif name == "derive":
             self.derives.update(names[1:])
             self.module.dynamic |= not PLAIN_DERIVES.issuperset(names[1:])
-        elif name == "cfg_attr":
+        elif name == "cfg_attr" and depth < MAX_DEPTH:
             # The condition, and then any number of attributes.
             for part in _split(inside[2:-1])[1:]:
-                self._read_attribute(part)
+                self._read_attribute(part, depth + 1)
             if self.path or "path" in names:
                 self.has_paths = True
-        elif name not in PLAIN_ATTRIBUTES:
+        elif name not in PLAIN_ATTRIBUTES or name == "cfg_attr":
             self.module.dynamic = True
             self.is_outside = True
 
@@ -764,7 +779,7 @@ class _Statement:
             elif depth == 0 and self.tokens[index].kind == "name" and text not in ("dyn", "mut"):
                 name = text
         self.crate.members[name].update(self._functions(last))
-        if self.is_outside or self.crate.is_in_macro:
+        if self.is_outside or self.crate.macro_depth:
             self.crate.made.add(name)
         index = brace + 1
         while index < last:  # Macros and attributes in the block, but not in functions.

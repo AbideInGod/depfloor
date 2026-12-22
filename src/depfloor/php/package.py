@@ -37,7 +37,7 @@ MENTIONS = re.compile(
 )
 # Other names for classes. If code composes them, they cannot be known.
 ALIAS = re.compile(rb"\bclass_alias\s*\(([^;]*)", re.IGNORECASE)
-ALIAS_OF_CLASS = re.compile(rb"([\w\x80-\xff]++)\s*+::\s*+class\b", re.IGNORECASE)
+ALIAS_OF_CLASS = re.compile(rb"(?<![\w\x80-\xff])([\w\x80-\xff]++)\s*+::\s*+class\b", re.IGNORECASE)
 # Where extensions of PHP have classes. A package may only have them for old versions.
 EXTENSIONS = (
     "random\\",
@@ -49,7 +49,7 @@ EXTENSIONS = (
     "mongodb\\bson\\",
     "mongodb\\driver\\",
 )
-COMPOSED_ALIAS = re.compile(rb",\s*(?:\$|[^,;]*(?:\$|\.\s*['\"]|['\"]\s*\.))")
+COMPOSED_ALIAS = re.compile(rb",\s*+(?:\$|[^,;]*(?:\$|\.\s*['\"]|['\"]\s*\.))")
 
 
 @dataclass(frozen=True)
@@ -148,6 +148,7 @@ class PhpPackage:
         elsewhere: Elsewhere = lambda names, name: False,
     ) -> None:
         self.files = files
+        self.size = sum(len(data) for data in files.values() if data)  # roughly, in memory
         self.autoload = autoload
         self.requires = requires
         self.elsewhere = elsewhere

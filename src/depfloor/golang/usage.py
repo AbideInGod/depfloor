@@ -8,13 +8,15 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
+from ..files import read_source
 from ..pinned import Name
 from ..usage import Usage
 from .module import group, statements
-from .project import IGNORE
+from .project import is_ignored
 from .tokens import Tokens, tokenize
 
 MAX_FILE = 4 * 1024 * 1024
+MAX_PATH = 1000  # of an import
 STATEMENTS = {"for", "switch", "select", "if", "goto", "return", "break", "continue", "{", "}", ";"}
 
 
@@ -34,10 +36,7 @@ class GoFile:
 
 
 def read_file(path: Path) -> GoFile:
-    data = path.read_bytes()
-    if len(data) > MAX_FILE:
-        raise OSError("file is too large")
-    text = data.decode("utf-8-sig", "replace")
+    text = read_source(path, MAX_FILE).decode("utf-8-sig", "replace")
     tokens = tokenize(text)
     if not tokens.reliable:
         raise OSError("cannot be read reliably")
@@ -47,8 +46,8 @@ def read_file(path: Path) -> GoFile:
             for start in group(tokens, index + 1):
                 alias = tokens.text(start) or None
                 item = start + (alias is not None)
-                if tokens.kind(item) == "string":
-                    token = tokens.items[item]
+                token = tokens.items[item] if tokens.kind(item) == "string" else None
+                if token and len(token.text) <= MAX_PATH:
                     found.imports.append(Import(token.text, alias, token.position))
         elif tokens.text(index) not in ("package", ""):
             break  # Imports come first.
@@ -62,14 +61,13 @@ def find_usages(file: GoFile, called: Callable[[str], str | None]) -> Iterator[U
         starts.append(starts[-1] + len(line) + 1)
 
     @cache
-    def is_ignored(line: int) -> bool:
-        text = file.text[starts[line - 1] : starts[line] - 1]
-        return "depfloor" in text and bool(IGNORE.search(text))
+    def ignored(line: int) -> bool:
+        return is_ignored(file.text[starts[line - 1] : starts[line] - 1])
 
     def usage(name: Name, position: int) -> Usage:
         line = bisect_right(starts, position)
         column = position - starts[line - 1] + 1
-        return Usage(name, file.path, line, column, is_ignored(line))
+        return Usage(name, file.path, line, column, ignored(line))
 
     packages: dict[str, str] = {}
     for item in file.imports:

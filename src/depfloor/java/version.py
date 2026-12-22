@@ -17,6 +17,7 @@ UNSTABLE = re.compile(
 PLAIN = {"", "final", "ga", "release"}
 SERVICE_PACK = re.compile(r"sp[.-]?(\d{0,6})", re.IGNORECASE)
 DATED = re.compile(r"v(\d{8,14})")  # 9.4.50.v20221201
+MAX_LENGTH = 200
 
 
 @total_ordering
@@ -31,9 +32,9 @@ class MavenVersion:
     @classmethod
     def parse(cls, text: str) -> MavenVersion:
         """Raises ``ValueError`` if it does not begin with a number."""
-        match = VERSION.fullmatch(text)
+        match = VERSION.fullmatch(text) if len(text) <= MAX_LENGTH else None
         if not match:
-            raise ValueError(f"{text} is not a version")
+            raise ValueError(f"{text[:MAX_LENGTH]} is not a version")
         numbers = tuple(int(n) for n in match[1].split("."))
         suffix = (match[2] or "").lower()
         if UNSTABLE.search(suffix):

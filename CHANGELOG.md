@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.1 (2026-12-22)
+
+A security review of everything that depfloor reads. Nothing was found that executes code or
+writes outside the cache, but please update if you check projects or packages that you do
+not trust, such as pull requests.
+
+- Small packages and projects that were made for it could use gigabytes of memory or take
+  hours. There are limits now; what is beyond them counts as "not sure" or as an error.
+- A link in a project, such as `setup.cfg`, could lead to a file elsewhere, and an error
+  message could show a part of it. Such links are refused, and messages do not quote files.
+- Sources in the settings of JavaScript, PHP, Rust, Java and C# projects must be inside of the
+  project, as `../shared` could be anywhere.
+- npm releases whose `integrity` cannot be used are refused instead of compared with SHA-1.
+- Go modules from different proxies no longer share a place in the cache.
+- Messages leave out a user name and password in the address of an index.
+- Text from packages and projects can no longer look like a command to GitHub Actions.
+- SECURITY.md says which downloads are compared with a published hash, and which are not.
+
 ## 0.7.0 (2026-12-22)
 
 - PLEASE NOTE that it checks INTERCAL and Whitespace programs for features that are newer

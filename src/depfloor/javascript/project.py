@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..files import read_inside
 from ..metadata import ProjectError, local
 from ..project import NOT_SOURCE, excluded
 from .package import SCRIPTS, TYPES
@@ -19,7 +20,6 @@ NOT_JS_SOURCE = NOT_SOURCE | {
     "bower_components", "vendor", "out", "storybook", "stories",
 }  # fmt: skip
 NOT_SOURCE_PARTS = {"test", "spec", "stories", "story", "config", "min", "bench", "test-d"}
-MAX_FILE = 2 * 1024 * 1024
 
 
 @dataclass
@@ -55,7 +55,7 @@ def _strings(value: Any, where: str) -> list[str]:
 def read_manifest(root: Path) -> dict[str, Any]:
     path = root / "package.json"
     try:
-        content = json.loads(path.read_text(encoding="utf-8-sig"))
+        content = json.loads(read_inside(root, path.name).decode("utf-8-sig"))
     except (OSError, ValueError, RecursionError) as exc:
         raise ProjectError(f"cannot read {path}: {exc}") from exc
     if not isinstance(content, dict):
@@ -87,14 +87,32 @@ def load_project(root: Path) -> JsProject:
             dependencies.setdefault(name, JsDependency(name, [])).ranges.append(parsed)
     if not dependencies and not skipped and manifest.get("workspaces"):
         raise ProjectError("this is a workspace; run depfloor in the directory of each package")
+    sources, links = without_links(root, find_sources(root, source, exclude))
+    skipped += links
     return JsProject(
         root=root,
         name=str(manifest.get("name") or root.name),
         dependencies=list(dependencies.values()),
-        sources=find_sources(root, source, exclude),
+        sources=sources,
         ignore=set(ignore),
         skipped=skipped,
     )
+
+
+def is_inside(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):
+        return False
+
+
+def without_links(root: Path, files: list[Path]) -> tuple[list[Path], list[tuple[str, str]]]:
+    """The files without links that lead out of the project, and what to say about those."""
+    outside = {f for f in files if f.is_symlink() and not is_inside(f, root)}
+    reason = "is a link to a file outside of the project"
+    return [f for f in files if f not in outside], [
+        (f.relative_to(root).as_posix(), reason) for f in sorted(outside)
+    ]
 
 
 def _is_source(name: str) -> bool:
@@ -110,6 +128,9 @@ def find_sources(root: Path, configured: list[str], exclude: list[str]) -> list[
             raise ProjectError(f"depfloor.source path does not exist: {base}")
     if not bases:
         bases = [root / "src"] if (root / "src").is_dir() else [root]
+    for base in bases:
+        if not is_inside(base, root):
+            raise ProjectError(f"the path of the source code is outside of the project: {base}")
     files = {base for base in bases if base.is_file()}
     for base in bases:
         for folder, folders, names in os.walk(base):

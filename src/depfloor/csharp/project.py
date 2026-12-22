@@ -11,6 +11,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from xml.etree.ElementTree import Element
 
+from ..files import read_source
 from ..metadata import ProjectError
 from ..pinned import PinnedDependency, PinnedProject
 from ..project import excluded
@@ -27,8 +28,16 @@ DEVICE = re.compile(
     re.IGNORECASE,
 )
 MAX_IMPORTS = 60
-MAX_LINKED = 50_000  # files and folders to look at for one <Compile Include="..\\**" />
+MAX_FILE = 2 * 1024 * 1024  # of one project file
+MAX_FILES = 10 * 1024 * 1024  # of all together
+MAX_NESTED = 100  # groups in groups, also through imports
+MAX_VALUE = 50_000  # characters of a property
+MAX_VALUES = 20_000_000  # characters of all that properties are put into
+MAX_PATTERNS = 2000
+MAX_LINKED = 50_000  # files and folders to look at for all <Compile Include="..\\**" />
+MAX_REFERRED = 500_000  # and for the projects that this one refers to
 MAX_RELATED = 60
+MAX_LINKS = 40
 SDK_USINGS = (
     "System", "System.Collections.Generic", "System.IO", "System.Linq", "System.Net.Http",
     "System.Threading", "System.Threading.Tasks",
@@ -65,19 +74,33 @@ class _Build:
     sdk: str = ""
     seen: set[Path] = field(default_factory=set)
     items: list[tuple[Element, Path]] = field(default_factory=list)
+    size: int = 0  # bytes of the files
+    length: int = 0  # characters of the values
+    nested: int = 0
 
     def expand(self, text: str, here: Path) -> str | None:
         """The text with the values of properties, or None if one of them is unclear."""
         own = {"msbuildthisfiledirectory": f"{here.parent}/", "msbuildprojectdirectory": None}
         for _ in range(10):
-            names = PROPERTY.findall(text)
-            if not names:
+            if len(text) > MAX_VALUE:
+                return None
+            self.length += len(text)
+            if self.length > MAX_VALUES:
+                raise ProjectError("its properties are too long together")
+            if not PROPERTY.search(text):
                 return text if "$(" not in text and "@(" not in text else None
-            for name in names:
-                value = own.get(name.lower(), self.properties.get(name.lower()))
-                if value is None or len(text) > 10_000:
+            pieces, position, length = [], 0, 0
+            for match in PROPERTY.finditer(text):
+                name = match[1].lower()
+                value = own.get(name, self.properties.get(name))
+                if value is None:
                     return None
-                text = text.replace(f"$({name})", value)
+                length += match.start() - position + len(value)
+                if length > MAX_VALUE:
+                    return None
+                pieces += [text[position : match.start()], value]
+                position = match.end()
+            text = "".join([*pieces, text[position:]])
         return None
 
 
@@ -99,9 +122,56 @@ def _local(folder: Path, text: str) -> Path | None:
     return Path(os.path.normpath(folder / text))
 
 
-def _read(path: Path) -> Element:
+def _is_link(path: Path) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def _real(path: Path) -> Path | None:
+    """Where the path leads. None if a link on the way leads to where it could do harm.
+
+    This looks at each link before it is followed; ``resolve`` would follow all of them.
+    """
+    current = Path(path.anchor)
+    pending = list(reversed(path.parts[1:]))
+    links = 0
+    while pending:
+        current = current / pending.pop()
+        try:
+            if not _is_link(current):
+                continue
+            target = os.readlink(current)
+        except (OSError, ValueError):
+            return None
+        links += 1
+        if target.startswith("\\\\?\\") and target[5:6] == ":":
+            target = target[4:]
+        followed = _local(current.parent, target)
+        if not followed or links > MAX_LINKS:
+            return None
+        current = Path(followed.anchor)
+        pending += reversed(followed.parts[1:])
+    return current
+
+
+def _find(folder: Path, text: str) -> Path | None:
+    """The path that a project names, if it is safe to look at it."""
+    path = _local(folder, text)
+    return path if path and _real(path) else None
+
+
+def _is_file(path: Path) -> bool:
+    return _real(path) is not None and path.is_file()
+
+
+def _is_inside(path: Path, root: Path) -> bool:
+    real, real_root = _real(path), _real(root)
+    return bool(real and real_root and real.is_relative_to(real_root))
+
+
+def _read(path: Path) -> tuple[Element, int]:
     try:
-        return read_xml(path.read_bytes())
+        data = read_source(path, MAX_FILE)
+        return read_xml(data), len(data)
     except (OSError, ValueError) as exc:
         raise ProjectError(f"cannot read {path}: {exc}") from exc
 
@@ -111,12 +181,15 @@ def _above(folder: Path, name: str) -> list[Path]:
     found: list[Path] = []
     for place in (folder, *folder.parents):
         path = place / name
-        if path.is_file():
+        if _is_file(path):
             found.insert(0, path)
-            text = path.read_text(encoding="utf-8", errors="replace")
+            try:
+                text = read_source(path, MAX_FILE).decode("utf-8", "replace")
+            except OSError as exc:
+                raise ProjectError(f"cannot read {path}: {exc}") from exc
             if "GetPathOfFileAbove" not in text and f"..\\{name}" not in text.replace("/", "\\"):
                 break
-        if (place / ".git").exists():
+        if os.path.lexists(place / ".git"):
             break
     return found
 
@@ -126,13 +199,26 @@ def _evaluate(build: _Build, path: Path, depends: bool = False) -> None:
     if path in build.seen or len(build.seen) >= MAX_IMPORTS:
         return
     build.seen.add(path)
-    root = _read(path)
+    root, size = _read(path)
+    build.size += size
+    if build.size > MAX_FILES:
+        raise ProjectError("its project files are too large together")
     build.sdk = root.get("Sdk") or build.sdk
     _group(build, root, path, depends)
 
 
 def _group(build: _Build, parent: Element, path: Path, depends: bool) -> None:
     """Follow the properties and imports. As in MSBuild, items come after all properties."""
+    if build.nested >= MAX_NESTED:
+        raise ProjectError("its groups and imports are nested too deeply")
+    build.nested += 1
+    try:
+        _follow(build, parent, path, depends)
+    finally:
+        build.nested -= 1
+
+
+def _follow(build: _Build, parent: Element, path: Path, depends: bool) -> None:
     for child in parent:
         unclear = depends or bool(child.get("Condition", "").strip())
         if child.tag == "PropertyGroup":
@@ -178,7 +264,7 @@ def _import(build: _Build, item: Element, path: Path, depends: bool) -> None:
     target = build.expand(project, path)
     if not target or "GetPathOfFileAbove" in project:
         return
-    file = _local(path.parent, target)
+    file = _find(path.parent, target)
     if not file or file.suffix not in (".props", ".targets", ".projitems") or not file.is_file():
         return
     if unset := IS_UNSET.fullmatch(condition):
@@ -230,10 +316,10 @@ def _item(build: _Build, item: Element, path: Path) -> None:
 
 
 def _file(root: Path) -> Path:
-    if root.is_file():
-        return root
-    found = sorted(root.glob("*.csproj"))
+    found = [root] if root.is_file() else sorted(root.glob("*.csproj"))
     if len(found) == 1:
+        if not _is_inside(found[0], found[0].parent):
+            raise ProjectError(f"{found[0].name} is a link to a file outside of the project")
         return found[0]
     if found:
         raise ProjectError("there are several .csproj files; run depfloor with the path of one")
@@ -257,11 +343,11 @@ def _build(file: Path) -> _Build:
 
 def _packages_config(file: Path) -> dict[str, tuple[str, set[str]]]:
     path = file.parent / "packages.config"
-    if not path.is_file():
+    if not _is_inside(path, file.parent) or not path.is_file():
         return {}
     return {
         item.get("id", "").lower(): (item.get("id", ""), {item.get("version", "")})
-        for item in _read(path).iter("package")
+        for item in _read(path)[0].iter("package")
         if item.get("id")
     }
 
@@ -292,7 +378,10 @@ def load_project(root: Path) -> CsharpProject:
 
     def setting(name: str) -> list[str]:
         value = build.properties.get(f"depfloor{name}") or ""
-        return [part.strip().replace("\\", "/") for part in value.split(";") if part.strip()]
+        found = [part.strip().replace("\\", "/") for part in value.split(";") if part.strip()]
+        if len(found) > MAX_PATTERNS:
+            raise ProjectError(f"Depfloor{name.title()} has too many entries")
+        return found
 
     dependencies, skipped = _dependencies(build, _packages_config(file) | build.packages)
     usings = set(build.usings)
@@ -322,20 +411,27 @@ def _sources(
     """The files to check, and those that only matter for the types that they declare."""
     bases = []
     for name in configured or ["."]:
-        base = _local(root, name)
-        if not base or not base.exists():
-            raise ProjectError(f"DepfloorSource path does not exist: {name}")
+        base = _find(root, name)
+        if not base or not _is_inside(base, root) or not base.exists():
+            raise ProjectError(f"DepfloorSource is not a path in the project: {name}")
         bases.append(base)
     removed = [_pattern(r) for r in build.removed if r.strip() and not r.startswith("using ")]
+    if len(removed) > MAX_PATTERNS:
+        raise ProjectError("it has too many <Compile Remove> items")
     files = {base for base in bases if base.is_file()}
     others = set(_walk(root, GENERATED))
+    limit = _Limit(MAX_LINKED)
+    named: set[Path] = set()
     for base in bases:
         files.update(_walk(base))
-    for name in build.compiled:
+    for name in dict.fromkeys(build.compiled):
         if "*" in name:
-            others.update(_linked(root, name))
-        elif name.strip().endswith(".cs") and (path := _local(root, name)) and path.is_file():
-            files.add(path)
+            others.update(_linked(root, name, limit))
+        elif name.strip().endswith(".cs") and (path := _find(root, name)) and path.is_file():
+            named.add(path)
+
+    # A link can lead anywhere, such as to a file with secrets, unless the project names it.
+    files = {f for f in files if not f.is_symlink() or _is_inside(f, root)} | named
 
     def shown(path: Path) -> str:
         return (path.relative_to(root) if path.is_relative_to(root) else path).as_posix()
@@ -349,15 +445,18 @@ def _sources(
     return sorted(sources), sorted((files | others) - sources)
 
 
-def _linked(root: Path, name: str) -> Iterator[Path]:
+def _linked(root: Path, name: str, limit: _Limit) -> Iterator[Path]:
     """The files of ``..\\shared\\**\\*.cs``, or what is found of them within a limit."""
+    limit.left -= 100
+    if limit.left < 0:
+        return
     fixed, _, rest = name.strip().replace("\\", "/").partition("*")
     folder, _, start = fixed.rpartition("/")
-    base = _local(root, f"{folder}/" if folder else ".")
+    base = _find(root, f"{folder}/" if folder else ".")
     if not base or not base.is_dir():
         return
     pattern = _pattern(f"{start}*{rest}")
-    for path in _walk(base, GENERATED, nested=True, limit=MAX_LINKED):
+    for path in _walk(base, GENERATED, nested=True, limit=limit):
         if fnmatchcase(path.relative_to(base).as_posix().lower(), pattern):
             yield path
 
@@ -366,20 +465,32 @@ def _pattern(text: str) -> str:
     return text.strip().replace("\\", "/").replace("**/", "*").replace("**", "*").lower()
 
 
+@dataclass
+class _Limit:
+    left: int  # files and folders
+
+
 def _walk(
-    base: Path, skip: set[str] = NOT_SOURCE, nested: bool = False, limit: int = sys.maxsize
+    base: Path, skip: set[str] = NOT_SOURCE, nested: bool = False, limit: _Limit | None = None
 ) -> Iterator[Path]:
     """``nested``: also look into the folders of other projects."""
+    limit = limit or _Limit(sys.maxsize)
     for folder, folders, names in os.walk(base):
-        limit -= len(folders) + len(names)
-        if limit < 0:
+        limit.left -= len(folders) + len(names)
+        if limit.left < 0:
             return
         here = Path(folder)
         if not nested and here != base and any(name.endswith(".csproj") for name in names):
             folders.clear()  # A project of its own.
             continue
-        folders[:] = [f for f in folders if f.lower() not in skip and not f.startswith(".")]
-        yield from (here / name for name in names if name.endswith(".cs"))
+        folders[:] = [
+            f
+            for f in folders
+            if f.lower() not in skip and not f.startswith(".") and not _is_link(here / f)
+        ]
+        for path in (here / name for name in names if name.endswith(".cs")):
+            if not path.is_symlink() or _real(path):
+                yield path
 
 
 def _related(file: Path, build: _Build) -> list[Path]:
@@ -387,15 +498,16 @@ def _related(file: Path, build: _Build) -> list[Path]:
     pending = [(file, reference) for reference in build.projects]
     seen: set[Path] = {file}
     found: list[Path] = []
+    limit = _Limit(MAX_REFERRED)
     while pending and len(seen) < MAX_RELATED:
         owner, reference = pending.pop()
-        path = _local(owner.parent, reference)
+        path = _find(owner.parent, reference)
         if not path or path in seen or path.suffix != ".csproj" or not path.is_file():
             continue
         seen.add(path)
-        found += _walk(path.parent, GENERATED)
+        found += _walk(path.parent, GENERATED, limit=limit)
         try:
-            for item in _read(path).iter("ProjectReference"):
+            for item in _read(path)[0].iter("ProjectReference"):
                 pending.append((path, item.get("Include", "")))
         except ProjectError:
             continue

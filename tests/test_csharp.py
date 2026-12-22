@@ -3,13 +3,18 @@ import io
 import json
 import os
 import struct
+import subprocess
+import sys
 import time
+import tracemalloc
 import zipfile
 
 import pytest
 
 from depfloor.api import ArchiveError, State
 from depfloor.csharp import metadata as metadata_module
+from depfloor.csharp import package as package_module
+from depfloor.csharp import project as project_module
 from depfloor.csharp import registry as registry_module
 from depfloor.csharp.check import check
 from depfloor.csharp.markup import read_xml
@@ -18,7 +23,7 @@ from depfloor.csharp.package import NugetPackage
 from depfloor.csharp.project import load_project
 from depfloor.csharp.registry import NugetRegistry, read_nupkg
 from depfloor.csharp.tokens import tokenize
-from depfloor.csharp.usage import read_file
+from depfloor.csharp.usage import declared_types, read_file
 from depfloor.csharp.version import NugetVersion, lowest
 from depfloor.index import PackageIndexError
 from depfloor.metadata import ProjectError
@@ -33,10 +38,13 @@ METHOD, STATIC, PRIVATE = 6, 0x16, 1
 def assembly(types, forwards=()) -> bytes:
     """``types``: (namespace, name, flags, base, [(member, flags)], name of the outer type)."""
     strings = bytearray(b"\0")
+    offsets: dict[str, int] = {}
 
     def text(value: str) -> int:
-        strings.extend(value.encode() + b"\0")
-        return len(strings) - len(value.encode()) - 1
+        if value not in offsets:
+            offsets[value] = len(strings)
+            strings.extend(value.encode() + b"\0")
+        return offsets[value]
 
     names = [t[1] for t in types]
     refs, rows, methods, nested = [], [], [], []
@@ -497,12 +505,198 @@ def test_imports_with_a_condition(tmp_path, condition, expected):
 
 
 def test_many_usings_do_not_take_forever(project):
-    using = "".join(f"using N{i};" for i in range(5000)) + "using Lib;"
+    using = "".join(f"using N{i};" for i in range(900)) + "using Lib;"
     names = "".join(f"Name{i} a{i}; Gone b{i};" for i in range(5000))
     root = project(f"class A {{ {names} }}", using=using)
     start = time.monotonic()
     assert found(root) == ["Lib.Gone"]
     assert time.monotonic() - start < 10
+
+
+def quick(action, seconds=5.0):
+    start = time.monotonic()
+    result = action()
+    assert time.monotonic() - start < seconds
+    return result
+
+
+def test_too_many_usings_are_left_alone(project):
+    using = "".join(f"using N{i};" for i in range(30_000)) + "using Lib;"
+    root = project("class A { Gone g; }", using=using)
+    assert quick(lambda: found(root)) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '$"{' + "/* " * 100_000,
+        '$"{"' + '\\"' * 100_000,
+        '$"{@"' + '""' * 100_000,
+        '$"{' + '$"{' * 20 + "/* " * 100_000,
+        "record A(" * 50_000 + ")" * 50_000,
+        "delegate a " * 60_000,
+        "(" * 60_000 + ")=>" * 60_000,
+    ],
+)
+def test_what_never_ends_is_refused_quickly(tmp_path, text):
+    path = tmp_path / "a.cs"
+    path.write_text(f"class Known {{ }}\n{text}", encoding="utf-8")
+    assert "Known" in quick(lambda: declared_types(path))
+
+
+@pytest.mark.parametrize("text", ["delegate " * 40 + "a" * 300_000, "delegate a" + " " * 300_000])
+def test_the_simple_reader_is_quick(tmp_path, text):
+    path = tmp_path / "a.cs"
+    path.write_text(f"class Known {{ }}\n{{ {text}", encoding="utf-8")
+    assert "Known" in quick(lambda: declared_types(path))
+
+
+def test_properties_that_grow(tmp_path):
+    def write(properties):
+        text = f"<Project><PropertyGroup>{properties}</PropertyGroup></Project>"
+        (tmp_path / "a.csproj").write_text(text)
+
+    many = "".join(f"<B{i}>$(A)</B{i}>" for i in range(1000))
+    double = "".join(f"<A{i}>{f'$(A{i - 1})' * 100}</A{i}>" for i in range(1, 30))
+    tracemalloc.start()
+    try:
+        write(f"<A>{'x' * 1_000_000}</A>{many}")
+        load_project(tmp_path)
+        write(f"<A0>{'x' * 1000}</A0>{double}")
+        load_project(tmp_path)
+        write(f"<A>{'x' * 40_000}</A>{many}")
+        with pytest.raises(ProjectError, match="too long"):
+            load_project(tmp_path)
+        assert tracemalloc.get_traced_memory()[1] < 100_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_large_and_deep_project_files(tmp_path, monkeypatch):
+    file = tmp_path / "a.csproj"
+    file.write_text(f"<Project><!--{'x' * 2_100_000}--></Project>")
+    with pytest.raises(ProjectError, match="larger"):
+        load_project(tmp_path)
+
+    def nested(inside):
+        return "<Project>" + "<ImportGroup>" * 190 + inside + "</ImportGroup>" * 190 + "</Project>"
+
+    for i in range(8):
+        (tmp_path / f"{i}.props").write_text(nested(f'<Import Project="{i + 1}.props" />'))
+    file.write_text('<Project><Import Project="0.props" /></Project>')
+    assert load_project(tmp_path).dependencies == []
+    file.write_text(nested('<Import Project="0.props" />'))
+    with pytest.raises(ProjectError, match="deeply"):
+        load_project(tmp_path)
+    monkeypatch.setattr(project_module, "MAX_FILES", 5000)
+    parts = "".join(f'<Import Project="b{i}.props" />' for i in range(9))
+    for i in range(9):
+        (tmp_path / f"b{i}.props").write_text(f"<Project><!--{'x' * 900}--></Project>")
+    file.write_text(f"<Project>{parts}</Project>")
+    assert load_project(tmp_path).dependencies == []
+
+
+def test_too_many_patterns(tmp_path):
+    items = '<Compile Remove="a*b*c" />' * 3000
+    for text in (
+        f"<ItemGroup>{items}</ItemGroup>",
+        f"<PropertyGroup><DepfloorExclude>{'a*;' * 3000}</DepfloorExclude></PropertyGroup>",
+    ):
+        (tmp_path / "a.csproj").write_text(f"<Project>{text}</Project>")
+        with pytest.raises(ProjectError, match="too many"):
+            load_project(tmp_path)
+
+
+def test_linked_folders_share_a_limit(tmp_path, monkeypatch):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "shared").mkdir()
+    for i in range(20):
+        (tmp_path / "shared" / f"{i}.cs").write_text("")
+    items = "".join(f'<Compile Include="../shared/**/*{"*" * i}.cs" />' for i in range(1000))
+    file = tmp_path / "app" / "a.csproj"
+    file.write_text(f"<Project><ItemGroup>{items}</ItemGroup></Project>")
+    assert len(load_project(file).related) == 20
+    monkeypatch.setattr(project_module, "MAX_LINKED", 110)
+    assert load_project(file).related == []
+
+
+def link(path, target, folder=False):
+    try:
+        path.symlink_to(target, target_is_directory=folder)
+    except OSError:
+        pytest.skip("this account may not create links")
+
+
+def test_links_out_of_the_project(project, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "b.cs").write_text("using Lib; class B { Gone g; }")
+    (outside / "packages.config").write_text('<packages><package id="X" version="1" /></packages>')
+    root = tmp_path / "app"
+    root.mkdir()
+    (root / "App.csproj").write_text(PROJECT.format(version="1.0.0", properties="", items=""))
+    link(root / "x.cs", outside / "b.cs")
+    link(root / "packages.config", outside / "packages.config")
+    link(root / "dir", outside, folder=True)
+    loaded = load_project(root)
+    assert loaded.sources == []
+    assert [d.name for d in loaded.dependencies] == ["Lib"]
+    for source in ("dir", "x.cs", "../outside"):
+        text = f"<DepfloorSource>{source}</DepfloorSource>"
+        (root / "App.csproj").write_text(PROJECT.format(version="1", properties=text, items=""))
+        with pytest.raises(ProjectError, match="in the project"):
+            load_project(root)
+    named = '<Compile Include="../outside/b.cs" />'
+    (root / "App.csproj").write_text(PROJECT.format(version="1.0.0", properties="", items=named))
+    assert [p.name for p in load_project(root).sources] == ["b.cs"]
+    (root / "App.csproj").unlink()
+    link(root / "App.csproj", outside / "packages.config")
+    with pytest.raises(ProjectError, match="link"):
+        load_project(root)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows has junctions")
+def test_junctions_out_of_the_project(project, tmp_path):
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "b.cs").write_text("using Lib; class B { Gone g; }")
+    root = tmp_path / "app"
+    root.mkdir()
+    command = ["cmd", "/c", "mklink", "/J", str(root / "dir"), str(tmp_path / "outside")]
+    subprocess.run(command, check=True, capture_output=True)
+    (root / "a.csproj").write_text("<Project />")
+    assert load_project(root).sources == []
+    setting = "<PropertyGroup><DepfloorSource>dir</DepfloorSource></PropertyGroup>"
+    (root / "a.csproj").write_text(f"<Project>{setting}</Project>")
+    with pytest.raises(ProjectError, match="in the project"):
+        load_project(root)
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/zero"), reason="there are no such devices")
+def test_links_to_devices(project):
+    root = project("class A { Gone g; }", items='<Compile Include="z.cs" />')
+    link(root / "z.cs", "/dev/zero")
+    link(root / "y.cs", "/dev/zero")
+    link(root / "Directory.Build.props", "/dev/zero")
+    assert found(root) == ["Lib.Gone"]
+    with pytest.raises(OSError, match="regular"):
+        read_file(root / "z.cs")
+
+
+def test_links_are_looked_at_before_they_are_followed(tmp_path, monkeypatch):
+    targets = {"a": r"\\\\host\\share\\x", "b": "c", "c": "b", "d": "e", "e": "real/f"}
+    looked = []
+
+    def is_link(path):
+        looked.append(path)
+        return path.parent == tmp_path and path.name in targets
+
+    monkeypatch.setattr(os.path, "islink", is_link)
+    monkeypatch.setattr(os.path, "isjunction", lambda path: False)
+    monkeypatch.setattr(os, "readlink", lambda path: targets[path.name])
+    for name in ("a", "a/b", "b"):
+        assert project_module._real(tmp_path / name) is None
+    assert project_module._real(tmp_path / "d" / "g") == tmp_path / "real" / "f" / "g"
+    assert not any("host" in str(path) for path in looked)
 
 
 UNSAFE = [
@@ -759,6 +953,72 @@ def test_damaged_tables_are_refused(monkeypatch):
         read_assembly(assembly(OLD))
 
 
+def test_a_large_assembly_takes_little_memory(monkeypatch):
+    members = [("Make", STATIC)] * 60_000
+    data = assembly([("Lib", "Thing", PUBLIC, None, members, None)])
+    tracemalloc.start()
+    try:
+        package = NugetPackage([data])
+        assert tracemalloc.get_traced_memory()[1] < 2 * len(data)
+    finally:
+        tracemalloc.stop()
+    assert package.state(Name("Lib.Thing", "Make")) is State.EXISTS
+    monkeypatch.setattr(metadata_module, "MAX_ROWS", 1000)
+    with pytest.raises(ValueError, match="too many"):
+        read_assembly(data)
+
+
+def test_the_size_of_a_package(monkeypatch):
+    many = [("Lib", f"Type{i}", PUBLIC, None, [(f"Member{i}", STATIC)], None) for i in range(3000)]
+    data = assembly(many)
+    tracemalloc.start()
+    try:
+        package = NugetPackage([data])
+        used = tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+    assert used / 3 < package.size < used * 3
+    monkeypatch.setattr(package_module, "MAX_SIZE", 1000)
+    package = NugetPackage([data])
+    assert not package.complete
+    assert package.size == 0
+    assert package.state(Name("Lib.Type1")) is State.UNKNOWN
+
+
+def test_what_a_registry_keeps(monkeypatch, tmp_path):
+    archives = {n: nupkg({"lib/a.dll": assembly(OLD), "lib/b.txt": n}) for n in "abc"}
+    registry = NugetRegistry("https://nuget.example/index.json", tmp_path)
+    fetched = []
+    monkeypatch.setattr(registry, "fetch", lambda n, v: fetched.append(n) or archives[n])
+    version = NugetVersion.parse("1.0")
+    size = registry.package("a", version).size
+    assert size > 0
+    monkeypatch.setattr(registry_module, "MAX_KEPT", 2 * size)
+    for name in "abacab":
+        assert registry.package(name, version).declares("Lib.Thing")
+    assert fetched == ["a", "b", "c", "b"]
+
+
+def test_the_cache_depends_on_the_registry(monkeypatch, tmp_path):
+    stored = []
+    monkeypatch.setattr(registry_module, "get", lambda *_: (b"PK", {}, ""))
+    monkeypatch.setattr(registry_module, "store", lambda path, data: stored.append(path))
+    for url in ("https://a.example", "https://b.example"):
+        registry = NugetRegistry(url, tmp_path)
+        registry._services = "https://same.example/", ""
+        registry.fetch("Lib", NugetVersion.parse("1.0"))
+    assert len(set(stored)) == 2
+
+
+def test_a_large_nuspec_is_refused(monkeypatch):
+    data = nupkg({"a.nuspec": SPEC.format("x" * 2_000_000)})
+    with pytest.raises(ArchiveError, match="nuspec"):
+        read_nupkg(data)
+    monkeypatch.setattr("depfloor.api.MAX_FILES", 3)
+    with pytest.raises(ArchiveError, match="too many"):
+        read_nupkg(nupkg({f"{i}.txt": "" for i in range(9)}))
+
+
 def test_what_is_in_an_archive():
     spec = (
         '<package><metadata><dependencies><dependency id="System.Data.SqlClient" version="1" />'
@@ -766,7 +1026,7 @@ def test_what_is_in_an_archive():
     )
     files = {"lib/a.dll": b"1", "lib/net8.0/b.exe": b"2", "lib/uap/c.winmd": b"3", "lib/d.xml": ""}
     found = read_nupkg(nupkg({"a.nuspec": spec.format(""), **files}))
-    assert found.assemblies == [b"1", b"2", b"3"]
+    assert list(found.assemblies) == [b"1", b"2", b"3"]
     assert found.required == [("system.data.sqlclient", "1")]
     assert not found.framework
     shared = (

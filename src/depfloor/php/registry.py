@@ -26,11 +26,12 @@ from .package import Autoload, PhpPackage
 from .version import Constraint, PhpVersion
 
 DEFAULT_REGISTRY = "https://repo.packagist.org/"
-NAME = re.compile(r"[a-z0-9](?:[_.-]?[a-z0-9]+)*/[a-z0-9](?:(?:[_.]|-{1,2})?[a-z0-9]+)*")
+NAME = re.compile(r"[a-z0-9]+(?:[_.-][a-z0-9]+)*/[a-z0-9]+(?:(?:[_.]|-{1,2})[a-z0-9]+)*")
 GITHUB = re.compile(r"https://api\.github\.com/repos/([\w.-]+/[\w.-]+)/zipball/([\w./-]+)")
 MAX_TOTAL_SOURCE = 200 * 1024 * 1024
 # What newer versions of PHP have, what other packages say they provide, and JavaScript.
 NOTHING_TO_CHECK = re.compile(r"polyfill|-implementation$|^(?:bower|npm)-asset/")
+NEEDED = ("version", "dist", "autoload", "require")  # of what is known about a release
 MAX_REQUIRED = 60  # packages to ask who has a class
 
 
@@ -59,6 +60,7 @@ class PhpRegistry:
     def __init__(self, url: str = DEFAULT_REGISTRY, folder: Path | None = None) -> None:
         self.url = url.rstrip("/") + "/"
         self.cache = folder or cache_dir()
+        self._autoloads: dict[str, list[Autoload]] = {}  # the different ones of all releases
         self._releases: dict[str, dict[PhpVersion, Release] | PackageIndexError] = {}
 
     def releases(self, name: str) -> dict[PhpVersion, Release]:
@@ -83,14 +85,32 @@ class PhpRegistry:
             entries = content["packages"][name]
             if content.get("minified"):
                 entries = _expand(entries)
+            # Most releases share these with the one before.
+            autoloads: dict[int, Autoload] = {}
+            requires: dict[int, tuple[str, ...]] = {}
             for entry in entries:
                 try:
-                    found[PhpVersion.parse(entry["version"])] = _release(entry, base)
+                    autoload, required = entry.get("autoload"), entry.get("require") or {}
+                    if id(autoload) not in autoloads:
+                        autoloads[id(autoload)] = Autoload.read(autoload)
+                    if not required or id(required) not in requires:
+                        requires[id(required)] = _packages(required)
+                    version = PhpVersion.parse(entry["version"])
+                    found[version] = _release(
+                        entry, base, autoloads[id(autoload)], requires[id(required)]
+                    )
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue  # A branch, or without an archive.
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             raise PackageIndexError(f"{self.url} sent an invalid answer for {name}") from exc
         return dict(sorted(found.items()))
+
+    def autoloads(self, name: str) -> list[Autoload]:
+        """Every way in which the releases of a package load classes."""
+        if name not in self._autoloads:
+            every = {id(r.autoload): r.autoload for r in self.releases(name).values()}
+            self._autoloads[name] = list(every.values())
+        return self._autoloads[name]
 
     def package(self, release: Release) -> PhpPackage:
         try:
@@ -112,12 +132,12 @@ class PhpRegistry:
         while pending:
             if len(seen) > MAX_REQUIRED:
                 return True
+            name = pending.pop(0)
             try:
-                releases = self.releases(pending.pop(0))
+                releases = self.releases(name)
             except PackageIndexError:
                 return True
-            for release in releases.values():
-                autoload = release.autoload
+            for autoload in self.autoloads(name):
                 # A function can be in any of the files, but rarely in a namespace of others.
                 if autoload.may_have(wanted) or autoload.classmap:
                     return True
@@ -130,20 +150,31 @@ class PhpRegistry:
         return False
 
     def fetch(self, release: Release) -> bytes:
-        # The address has the commit in it, and Packagist rarely has a checksum.
+        # Packagist rarely has a checksum. Then the only one is that of the first download.
         key = hashlib.sha256(f"{release.url} {release.sha1}".encode()).hexdigest()
         path = self.cache / "composer" / key
+        checksum = path.with_suffix(".sha256")
         try:
             data = path.read_bytes()
-            if data.startswith(b"PK"):
+            if release.sha1:
+                is_same = _sha1(data) == release.sha1
+            else:
+                is_same = checksum.read_bytes() == hashlib.sha256(data).hexdigest().encode()
+            if is_same:
                 return data
         except OSError:
             pass
         data = get(release.url, MAX_ARCHIVE)[0]
-        if release.sha1 and hashlib.sha1(data, usedforsecurity=False).hexdigest() != release.sha1:
+        if release.sha1 and _sha1(data) != release.sha1:
             raise PackageIndexError(f"checksum mismatch for {release.url}")
         store(path, data)
+        if not release.sha1:
+            store(checksum, hashlib.sha256(data).hexdigest().encode())
         return data
+
+
+def _sha1(data: bytes) -> str:
+    return hashlib.sha1(data, usedforsecurity=False).hexdigest()
 
 
 def _expand(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -151,12 +182,20 @@ def _expand(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     current: dict[str, Any] = {}
     for entry in entries:
-        current = {k: v for k, v in (current | entry).items() if v != "__unset"}
+        changed = {key: entry[key] for key in NEEDED if key in entry}
+        current = {k: v for k, v in (current | changed).items() if v != "__unset"}
         found.append(current)
     return found
 
 
-def _release(entry: dict[str, Any], base: str) -> Release:
+def _packages(required: dict[str, Any]) -> tuple[str, ...]:
+    names = [name.lower() for name in required if "/" in name]
+    return tuple(name for name in names if not NOTHING_TO_CHECK.search(name))
+
+
+def _release(
+    entry: dict[str, Any], base: str, autoload: Autoload, requires: tuple[str, ...]
+) -> Release:
     dist = entry["dist"]
     if dist["type"] != "zip":
         raise ValueError("not a zip archive")
@@ -165,12 +204,10 @@ def _release(entry: dict[str, Any], base: str) -> Release:
         # The same archive, but without the low limit of GitHub's API.
         url = f"https://codeload.github.com/{match[1]}/legacy.zip/{match[2]}"
     check_url(url, base)
-    requires = entry.get("require") or {}
-    packages = [name.lower() for name in requires if "/" in name]
     return Release(
         url,
         str(dist.get("shasum") or "").lower(),
-        Autoload.read(entry.get("autoload")),
-        tuple(name for name in packages if not NOTHING_TO_CHECK.search(name)),
-        str(requires.get("php") or ""),
+        autoload,
+        requires,
+        str((entry.get("require") or {}).get("php") or ""),
     )

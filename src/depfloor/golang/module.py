@@ -40,6 +40,7 @@ class GoModule:
             if short.endswith(".go") and not short.endswith("_test.go") and short[0] not in "_.":
                 self.folders.setdefault(folder, []).append((short, data))
         self._packages: dict[str, GoPackage] = {}
+        self.size = sum(len(data) for data in files.values() if data)
 
     def package(self, path: str) -> GoPackage | None:
         folder = path[len(self.path) :].strip("/")

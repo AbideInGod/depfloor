@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..files import read_inside
+from ..javascript.project import is_inside, without_links
 from ..metadata import ProjectError, local
 from ..project import NOT_SOURCE, excluded
 from .package import Autoload
@@ -58,7 +60,7 @@ class PhpProject:
 def read_manifest(root: Path) -> dict[str, Any]:
     path = root / "composer.json"
     try:
-        content = json.loads(path.read_text(encoding="utf-8-sig"))
+        content = json.loads(read_inside(root, path.name).decode("utf-8-sig"))
     except (OSError, ValueError, RecursionError) as exc:
         raise ProjectError(f"cannot read {path}: {exc}") from exc
     if not isinstance(content, dict):
@@ -95,10 +97,13 @@ def load_project(root: Path) -> PhpProject:
             continue
         php = str(manifest["require"].get("php") or "")
         dependencies.append(PhpDependency(name.lower(), constraint, php, _conflict(manifest, name)))
+    source, exclude = config.get("source", []), config.get("exclude", [])
+    sources, links = without_links(root, find_sources(root, manifest, source, exclude))
+    skipped += links
     return PhpProject(
         root=root,
         dependencies=dependencies,
-        sources=find_sources(root, manifest, config.get("source", []), config.get("exclude", [])),
+        sources=sources,
         ignore=set(config.get("ignore", [])),
         skipped=skipped,
         unused=unused,
@@ -123,12 +128,14 @@ def find_sources(
     for base in bases:
         if not base.exists():
             raise ProjectError(f"extra.depfloor.source path does not exist: {base}")
+        if not is_inside(base, root):
+            raise ProjectError(f"extra.depfloor.source path is outside of the project: {base}")
     left_out = NOT_LOADED
     if not bases:
         autoload = Autoload.read(manifest.get("autoload"))
         folders = [folder for _, folder in (*autoload.psr4, *autoload.psr0)]
         listed = {root / path for path in (*folders, *autoload.classmap, *autoload.files)}
-        bases = sorted(b for b in listed if b.exists() and _is_inside(b, root))
+        bases = sorted(b for b in listed if b.exists() and is_inside(b, root))
     if not bases:
         bases, left_out = [root], NOT_PHP_SOURCE
     files = {base for base in bases if base.is_file()}
@@ -141,10 +148,6 @@ def find_sources(
             folders[:] = [f for f in folders if f.lower() not in left_out and not f.startswith(".")]
             files.update(here / name for name in names if name.endswith(".php"))
     return sorted(f for f in files if not excluded(_shown(f, root), exclude))
-
-
-def _is_inside(path: Path, root: Path) -> bool:
-    return path.resolve().is_relative_to(root.resolve())
 
 
 def _shown(file: Path, root: Path) -> str:

@@ -4,29 +4,34 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.parsers import expat
 
+from ..files import read_inside, read_source
 from ..metadata import local
 
 MAX_DEPTH = 12  # parents of parents, and BOMs in BOMs
 MAX_XML_DEPTH = 60
 MAX_NEARBY = 500  # modules of one project
 MAX_POMS = 600  # to read in one run
-MAX_MANAGED = 1_000_000  # versions from BOMs, to keep in one run
+MAX_NODES = 200_000  # of one file; the longest BOMs have 40,000
+MAX_FILE = 5 * 1024 * 1024
+MAX_MEMORY = 200 * 1024 * 1024  # bytes to keep in one run, about
+MAX_WORK = 1_000_000  # dependencies to look at in one run
 MAX_LENGTH = 300  # of a group, a version, and so on
 MAX_SETTING = 10_000
+PER_NODE, PER_MANAGED = 100, 150  # bytes that they take, about
 UNCLEAR = "?"  # stands for a version that is not known
 PROPERTY = re.compile(r"\$\{([^${}]{1,200})\}")
 
 
-@dataclass
+@dataclass(slots=True)
 class Node:
     tag: str
     text: str = ""
-    children: list[Node] = field(default_factory=list)
+    children: Sequence[Node] = ()
 
     def find(self, *path: str) -> Node | None:
         node: Node | None = self
@@ -38,22 +43,30 @@ class Node:
         node = self.find(*path)
         return node.text.strip() if node else ""
 
-    def all(self, *path: str) -> list[Node]:
+    def all(self, *path: str) -> Sequence[Node]:
         node = self.find(*path)
-        return node.children if node else []
+        return node.children if node else ()
 
 
 def parse_xml(data: bytes) -> Node:
     """Raises ``ValueError``. Definitions of entities are refused, as they can explode."""
     root = Node("")
     stack = [root]
+    count = 0
     parser = expat.ParserCreate()
+    parser.buffer_text = True
 
     def start(tag: str, attributes: dict[str, str]) -> None:
-        if len(stack) > MAX_XML_DEPTH:
-            raise ValueError("too deeply nested")
+        nonlocal count
+        count += 1
+        if len(stack) > MAX_XML_DEPTH or count > MAX_NODES:
+            raise ValueError("too deeply nested, or too long")
         node = Node(tag.rpartition(":")[2])
-        stack[-1].children.append(node)
+        above = stack[-1]
+        if isinstance(above.children, list):
+            above.children.append(node)
+        else:
+            above.children = [node]
         stack.append(node)
 
     def end(tag: str) -> None:
@@ -136,8 +149,9 @@ class PomReader:
         """``fetch`` raises ``ValueError`` if there is no such file."""
         self.fetch = fetch
         self._nodes: dict[Coordinates | Path, Node | ValueError] = {}
-        self._poms: dict[Coordinates | Path, Pom] = {}
-        self._kept = 0
+        self._poms: dict[Coordinates | Path, Pom | ValueError] = {}
+        self._memory = MAX_MEMORY
+        self._work = MAX_WORK
         self._nearby: dict[str, list[tuple[str, Path]]] | None = None  # the modules here
 
     def remote(self, wanted: Coordinates) -> Pom:
@@ -149,18 +163,35 @@ class PomReader:
         self._nodes = {k: v for k, v in self._nodes.items() if isinstance(k, Coordinates)}
         self._poms = {k: v for k, v in self._poms.items() if isinstance(k, Coordinates)}
         self._nearby = None
+        self._keep(path.resolve(), read_inside(path.parent, path.name))
         return self._pom(path.resolve(), ())
 
     def _pom(self, wanted: Coordinates | Path, importing: tuple[Coordinates | Path, ...]) -> Pom:
         if wanted not in self._poms:
             if len(importing) > MAX_DEPTH:
                 raise ValueError("too many BOMs in BOMs")
-            pom = self._effective(wanted, (*importing, wanted))
-            self._kept += len(pom.managed)
-            if self._kept > MAX_MANAGED:
-                raise ValueError("too many managed versions")
-            self._poms[wanted] = pom
-        return self._poms[wanted]
+            self._spend()
+            try:
+                pom = self._effective(wanted, (*importing, wanted))
+                self._poms[wanted] = pom
+                self._spend(memory=PER_MANAGED * len(pom.managed))
+            except ValueError as exc:
+                self._poms[wanted] = exc
+        found = self._poms[wanted]
+        if isinstance(found, ValueError):
+            raise found
+        return found
+
+    def _spend(self, memory: int = 0, work: int = 0) -> None:
+        """Once there was too much, nothing more is read in this run."""
+        self._memory -= memory
+        self._work -= work
+        if self._memory < 0 or self._work < 0:
+            raise ValueError("too many POM files, or too long ones")
+
+    def _keep(self, wanted: Coordinates | Path, data: bytes) -> None:
+        self._spend(memory=len(data) + PER_NODE * data.count(b"<"))
+        self._nodes[wanted] = parse_xml(data)
 
     def _node(self, wanted: Coordinates | Path) -> Node:
         """Also remembers what cannot be read, as many files can ask for it."""
@@ -168,8 +199,11 @@ class PomReader:
             if len(self._nodes) >= MAX_POMS:
                 raise ValueError("too many POM files")
             try:
-                data = wanted.read_bytes() if isinstance(wanted, Path) else self.fetch(wanted)
-                self._nodes[wanted] = parse_xml(data)
+                self._spend()
+                if isinstance(wanted, Path):
+                    self._keep(wanted, read_source(wanted, MAX_FILE))
+                else:
+                    self._keep(wanted, self.fetch(wanted))
             except ValueError as exc:
                 self._nodes[wanted] = exc
             except OSError as exc:
@@ -191,6 +225,7 @@ class PomReader:
             above, path = self._parent(parent, path)
             chain.append(above)
             top = path or top
+        self._spend(work=sum(_length(level) for level in chain))
         properties: dict[str, str] = {}
         for item in reversed(chain):
             _add_properties(properties, item)
@@ -236,9 +271,10 @@ class PomReader:
             except ValueError as exc:
                 broken = _worse(broken, exc)
                 continue
-            for key, (version, scope) in found.managed.items():
+            self._spend(work=len(found.managed) // 10)
+            for key, value in found.managed.items():
                 # The BOM that is missing came first, and could have another version.
-                managed.setdefault(key, (UNCLEAR if broken else version, scope))
+                managed.setdefault(key, (UNCLEAR, value[1]) if broken else value)
             broken = _worse(broken, found.broken)
         dependencies: dict[Key, Required] = {}
         for level in chain:
@@ -270,13 +306,19 @@ class PomReader:
             self._nearby = {}
             count = 0
             for folder, folders, names in os.walk(top.parent):
-                folders[:] = [f for f in folders if f not in ("src", "target") and f[0] != "."]
+                folders[:] = [
+                    f
+                    for f in folders
+                    if f not in ("src", "target")
+                    and f[0] != "."
+                    and not Path(folder, f).is_junction()
+                ]
                 if "pom.xml" in names:
                     path = Path(folder).resolve() / "pom.xml"
                     count += 1
                     try:
-                        node = self._node(path)
-                    except ValueError:
+                        node = parse_xml(read_source(path, MAX_FILE))
+                    except (OSError, ValueError):
                         continue
                     group = node.value("groupId") or node.value("parent", "groupId")
                     self._nearby.setdefault(node.value("artifactId"), []).append((group, path))
@@ -301,6 +343,12 @@ class PomReader:
                 if _is_called(node, wanted):
                     return node, near
         return self._node(wanted), None
+
+
+def _length(node: Node) -> int:
+    parts = (node, *node.all("profiles"))
+    kinds = ("properties",), ("dependencies",), ("dependencyManagement", "dependencies")
+    return sum(len(part.all(*kind)) for part in parts for kind in kinds)
 
 
 def _is_called(node: Node, wanted: Coordinates) -> bool:

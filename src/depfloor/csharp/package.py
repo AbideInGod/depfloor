@@ -9,6 +9,7 @@ from ..pinned import Name
 from .metadata import Assembly, TypeInfo, read_assembly
 
 MAX_ABOVE = 100
+MAX_SIZE = 256 * 1024 * 1024
 # Namespaces of .NET itself. What it has now is often left out of packages.
 OF_NET = (
     "System.", "Windows.", "Microsoft.Win32.", "Microsoft.CSharp.", "Microsoft.VisualBasic.",
@@ -25,6 +26,15 @@ OF_ENUM = {"Parse", "TryParse", "GetName", "GetNames", "GetValues", "IsDefined",
 Elsewhere = Callable[[str], bool]
 
 
+def _size(types: Iterable[TypeInfo]) -> int:
+    total = 0
+    for item in types:
+        total += 1200 + 2 * len(item.name)
+        for names in (item.bases, item.static, item.instance, item.hidden):
+            total += 100 * len(names) + sum(map(len, names))
+    return total
+
+
 class NugetPackage:
     def __init__(
         self,
@@ -39,6 +49,7 @@ class NugetPackage:
         self.forwards: set[str] = set()
         self.extended: set[str] = set()  # members that are added to other types
         self.complete = True  # everything could be read
+        self.size = 0  # roughly the bytes of memory that this takes
         for data in assemblies:
             try:
                 assembly = read_assembly(data) if data is not None else None
@@ -48,6 +59,11 @@ class NugetPackage:
                 continue
             if assembly:
                 self._add(assembly)
+                self.size = _size(self.types.values()) + 100 * len(self.forwards)
+            if self.size > MAX_SIZE:
+                self.types.clear()
+                self.complete, self.size = False, 0
+                break
 
     def _add(self, assembly: Assembly) -> None:
         """A package has an assembly for each version of .NET; what any of them has counts."""

@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import re
 import zipfile
 import zlib
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ..api import ArchiveError
+from ..api import ArchiveError, open_zip
 from ..index import MAX_ARCHIVE, MAX_INDEX, PackageIndexError, cache_dir, check_url, get, store
 from ..pinned import PinnedDependency
 from .markup import read_xml
@@ -30,11 +30,14 @@ MAX_REQUIRED = 40  # packages to ask who has a type
 MAX_ASSEMBLY = 60 * 1024 * 1024
 MAX_ASSEMBLIES = 300 * 1024 * 1024
 MAX_FILES = 50_000
+MAX_SPEC = 1024 * 1024
+MAX_KEPT = 256 * 1024 * 1024  # memory for packages
 
 
 @dataclass
 class Archive:
-    assemblies: list[bytes | None] = field(default_factory=list)  # None if one is too large
+    # Each is only unpacked when it is needed. None if one is too large.
+    assemblies: Iterable[bytes | None] = ()
     required: list[tuple[str, str]] = field(default_factory=list)  # packages it depends on
     framework: bool = False  # whether it uses more of .NET than what each project has
 
@@ -139,15 +142,24 @@ class NugetRegistry:
 
     def package(self, name: str, version: NugetVersion) -> NugetPackage:
         key = name.lower(), version
-        if key not in self._packages:
+        package = self._packages.pop(key, None)
+        if package is None:
             archive = read_nupkg(self.fetch(name, version))
             required = self._required[key] = archive.required
-            self._packages[key] = NugetPackage(
+            package = NugetPackage(
                 archive.assemblies,
                 lambda wanted: self.elsewhere(required, wanted),
                 archive.framework,
             )
-        return self._packages[key]
+        self._packages[key] = package  # The last one used is kept longest.
+        kept = list(self._packages.items())
+        excess = sum(p.size for _, p in kept) - MAX_KEPT
+        for old, dropped in kept[:-1]:
+            if excess <= 0:
+                break
+            self._packages.pop(old, None)
+            excess -= dropped.size
+        return package
 
     def elsewhere(self, required: list[tuple[str, str]], wanted: str) -> bool:
         """Whether one of these packages, or what they depend on, may have a type."""
@@ -172,7 +184,7 @@ class NugetRegistry:
     def fetch(self, name: str, version: NugetVersion) -> bytes:
         folder, file = name.lower(), _path(version)
         url = f"{self.services()[0]}{folder}/{file}/{folder}.{file}.nupkg"
-        path = self.cache / "nuget" / hashlib.sha256(url.encode()).hexdigest()
+        path = self.cache / "nuget" / hashlib.sha256(f"{self.url} {url}".encode()).hexdigest()
         try:
             data = path.read_bytes()
             if data.startswith(b"PK"):
@@ -199,45 +211,65 @@ def _json(url: str) -> Any:
         raise PackageIndexError(f"{url} sent an invalid answer") from exc
 
 
+UNREADABLE = (
+    zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError, ValueError,
+)  # fmt: skip
+
+
 def read_nupkg(data: bytes) -> Archive:
     """The assemblies that projects can use, and the packages that it depends on."""
     found = Archive()
+    used: list[zipfile.ZipInfo] = []
+    has_spec = False
+    try:
+        archive = open_zip(data)
+        entries = archive.infolist()
+        if len(entries) > MAX_FILES:
+            raise ArchiveError("archive has too many files")
+        for info in entries:
+            path = info.filename.replace("\\", "/").lower()
+            is_spec = "/" not in path and path.endswith(".nuspec")
+            parts = path.split("/")
+            is_used = parts[0] in ("lib", "ref") or parts[0] == "runtimes" and "lib" in parts
+            is_assembly = path.endswith(ASSEMBLIES) and not path.endswith(".resources.dll")
+            if not is_spec and not (is_used and is_assembly):
+                continue
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ArchiveError("archive is compressed in an unusual way")
+            if not is_spec:
+                used.append(info)
+            elif not has_spec:
+                if info.file_size > MAX_SPEC:
+                    raise ArchiveError("its nuspec is too large")
+                has_spec = True
+                _read_spec(_unpack(archive, info), found)
+    except UNREADABLE as exc:
+        raise ArchiveError(f"unreadable archive: {exc}") from exc
+    found.assemblies = _assemblies(archive, used)
+    return found
+
+
+def _unpack(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    with archive.open(info) as handle:
+        return handle.read(info.file_size)
+
+
+def _assemblies(archive: zipfile.ZipFile, used: list[zipfile.ZipInfo]) -> Iterator[bytes | None]:
     seen: set[tuple[int, int]] = set()
     total = 0
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            entries = archive.infolist()
-            if len(entries) > MAX_FILES:
-                raise ArchiveError("archive has too many files")
-            for info in entries:
-                path = info.filename.replace("\\", "/").lower()
-                is_spec = "/" not in path and path.endswith(".nuspec")
-                parts = path.split("/")
-                is_used = parts[0] in ("lib", "ref") or parts[0] == "runtimes" and "lib" in parts
-                is_assembly = path.endswith(ASSEMBLIES) and not path.endswith(".resources.dll")
-                if not is_spec and not (is_used and is_assembly):
-                    continue
-                if (info.CRC, info.file_size) in seen:
-                    continue
-                seen.add((info.CRC, info.file_size))
-                if info.file_size > MAX_ASSEMBLY or total + info.file_size > MAX_ASSEMBLIES:
-                    found.assemblies.append(None)
-                    continue
-                if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                    raise ArchiveError("archive is compressed in an unusual way")
-                total += info.file_size
-                with archive.open(info) as handle:
-                    content = handle.read(info.file_size)
-                if is_spec:
-                    _read_spec(content, found)
-                else:
-                    found.assemblies.append(content)
-    except (
-        zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError, ValueError,
-        NotImplementedError,
-    ) as exc:  # fmt: skip
-        raise ArchiveError(f"unreadable archive: {exc}") from exc
-    return found
+    for info in used:
+        if (info.CRC, info.file_size) in seen:
+            continue
+        seen.add((info.CRC, info.file_size))
+        if info.file_size > MAX_ASSEMBLY or total + info.file_size > MAX_ASSEMBLIES:
+            yield None
+            continue
+        total += info.file_size
+        try:
+            content = _unpack(archive, info)
+        except UNREADABLE as exc:
+            raise ArchiveError(f"unreadable archive: {exc}") from exc
+        yield content
 
 
 def _read_spec(spec: bytes, archive: Archive) -> None:

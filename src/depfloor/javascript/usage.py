@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
-from collections import defaultdict
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from ..files import read_source
 from ..usage import IGNORE_COMMENT, Usage
 from .package import JsSymbol
-from .tokens import closing, names_in_braces, tokenize
+from .tokens import Ranges, closing, names_in_braces, tokenize
 
 IGNORE = re.compile(IGNORE_COMMENT.pattern.replace("#", "(?://|/\\*)", 1))
 VERSION = re.compile(r"version", re.IGNORECASE)
 CHECKS_AFTER = {"&&", "||", "??", "?", "?.", "===", "!==", "==", "!=", "&&=", "||=", "??="}
 CHECKS_BEFORE = {"typeof", "!", "&&", "||", "??", "in"}
+
+MAX_FILE = 4 * 1024 * 1024
 
 
 @dataclass
@@ -28,7 +30,7 @@ class _Binding:
 
 
 def find_usages(path: Path) -> list[Usage]:
-    return _Finder(path, path.read_bytes().decode("utf-8", "replace")).usages
+    return _Finder(path, read_source(path, MAX_FILE).decode("utf-8", "replace")).usages
 
 
 class _Finder:
@@ -40,16 +42,15 @@ class _Finder:
         }
         self.tokens = tokenize(source)
         self.texts = [t.text for t in self.tokens] + [""] * 8
-        self.positions: dict[str, list[int]] = defaultdict(list)
-        for index, token in enumerate(self.tokens):
-            if token.kind == "name":
-                self.positions[token.text].append(index)
+        self.positions = self.tokens.names
+        self.braces = [i for i, token in enumerate(self.tokens) if token.text == "{"]
         self.usages: list[Usage] = []
         self.bindings: dict[str, _Binding] = {}
         self.ambiguous: set[str] = set()
-        self.conditions = self._conditions()
+        conditions, versions = self._conditions()
+        self.conditions = Ranges((start + 1, end - 1) for start, end in conditions)
         self.imports: set[int] = set()  # tokens that belong to import statements
-        self.tries = self._try_blocks()
+        self.handled = Ranges([*self._try_blocks(), *versions])
         for index, token in enumerate(self.tokens):
             previous = self.texts[index - 1] if index else ""
             if token.kind != "name" or previous in (".", "?."):
@@ -70,8 +71,7 @@ class _Finder:
         position = self.tokens[index].position
         line = bisect_right(self.lines, position)
         column = position - self.lines[line - 1] + 1
-        guarded |= line in self.ignored
-        guarded |= any(a <= index <= b for a, b in (*self.tries, *self.versions))
+        guarded |= line in self.ignored or index in self.handled
         self.usages.append(Usage(symbol, self.path, line, column, guarded))
 
     def _bind(self, name: str, symbol: JsSymbol, is_module: bool, is_checked: bool = False) -> None:
@@ -88,27 +88,28 @@ class _Finder:
                 found.append((index, closing(self.tokens, index + 1)))
         return found
 
-    def _conditions(self) -> list[tuple[int, int]]:
-        """What is in the parentheses of each ``if``. Finds those about versions, too."""
-        found = []
-        self.versions: list[tuple[int, int]] = []
-        for index in self.positions["if"]:
+    def _conditions(self) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+        """What is in the parentheses of each ``if``, and all branches of those about versions."""
+        found, versions = [], []
+        ends: dict[int, int] = {}  # of the last branch
+        for index in reversed(self.positions.get("if", [])):
             if self.texts[index + 1] != "(":
                 continue
             end = closing(self.tokens, index + 1)
             found.append((index + 1, end))
+            last = end + 1
+            while self.texts[last] == "{":
+                last = closing(self.tokens, last)
+                if self.texts[last + 1] != "else":
+                    break
+                last += 2
+                if last in ends:  # else if (...)
+                    last = ends[last]
+                    break
+            ends[index] = last
             if any(VERSION.search(t) for t in self.texts[index + 1 : min(end, index + 100)]):
-                # The branches, and those of "else".
-                last = end + 1
-                while self.texts[last] == "{":
-                    last = closing(self.tokens, last)
-                    if self.texts[last + 1] != "else":
-                        break
-                    last += 2
-                    if self.texts[last] == "if" and self.texts[last + 1] == "(":
-                        last = closing(self.tokens, last + 1) + 1
-                self.versions.append((index, last))
-        return found
+                versions.append((index, last))
+        return found, versions
 
     # -- imports -----------------------------------------------------------
 
@@ -125,10 +126,10 @@ class _Finder:
         braces = -1
         while index < len(self.tokens) and self.texts[index] != "from":
             text = self.texts[index]
-            if text == "{":
+            if text == "{" and braces < 0:
                 braces = index
                 index = closing(self.tokens, index)
-            elif text == "*":
+            elif text == "*" and namespace is None:
                 namespace = self.texts[index + 2]
                 index += 2
             elif self.tokens[index].kind == "name" and default is None:
@@ -193,9 +194,8 @@ class _Finder:
             self.imports.add(target)
             self._bind(self.texts[target], JsSymbol(specifier), True)
         elif self.texts[target] == "}":
-            start = target
-            while start > 0 and self.texts[start] != "{":
-                start -= 1
+            brace = bisect_left(self.braces, target) - 1
+            start = self.braces[brace] if brace >= 0 else 0
             if self.texts[start - 1] in ("const", "let", "var"):
                 self.imports.update(range(start, target + 1))
                 for name, local, has_default in names_in_braces(self.tokens, start):
@@ -208,7 +208,7 @@ class _Finder:
         """Record what is called, constructed or rendered, unless the code checks for it."""
         places = [
             i
-            for i in self.positions[name]
+            for i in self.positions.get(name, ())
             if i not in self.imports and self.texts[i - 1] not in (".", "?.")
         ]
         if any(self._declares(i) for i in places):
@@ -252,7 +252,7 @@ class _Finder:
                 checked.add(attribute)  # The project provides it itself.
             elif after == "(" or before in ("new", "extends") or self._is_element(index):
                 used.append((symbol, end))
-            elif any(a < index < b for a, b in self.conditions):
+            elif index in self.conditions:
                 checked.add(attribute)  # if (isFunction(lib.g))
         for symbol, index in used:
             guarded = symbol.name in checked
@@ -311,23 +311,10 @@ class _Finder:
                         return True
                     if self.texts[position + 1] not in ("{", ":"):
                         return False
-                    opening = self._opening(position)
+                    opening = self.tokens.opening.get(position, 0)
                     return self.texts[opening - 1] not in ("if", "while", "for", "switch")
                 if depth < 0 and self.texts[position + 1] in ("=", "of", "in"):
                     return True  # const { name } = ... or for (const [name] of ...)
             elif text == ";" and depth <= 0:
                 return False
         return False
-
-    def _opening(self, index: int) -> int:
-        depth = 0
-        while index > 0:
-            if self.tokens[index].kind == "sign":
-                if self.texts[index] in ")]}":
-                    depth += 1
-                elif self.texts[index] in "([{":
-                    depth -= 1
-                    if not depth:
-                        return index
-            index -= 1
-        return 0

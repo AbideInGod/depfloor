@@ -6,9 +6,9 @@ The format is described in ECMA-335, part II: section 22 lists the tables, and 2
 from __future__ import annotations
 
 import struct
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from itertools import pairwise
+from itertools import islice, pairwise
 
 # Which tables a coded index can point to. The position is what its lowest bits stand for.
 CODED: dict[str, tuple[int, ...]] = {
@@ -45,13 +45,15 @@ TABLES: dict[int, str] = {
 TYPE_REF, TYPE_DEF, FIELD, METHOD, INTERFACE, TYPE_SPEC = 1, 2, 4, 6, 9, 27
 EXPORTED, NESTED = 39, 41
 MAX_NESTED = 50
-MAX_TYPES = 300_000
-MAX_TEXT = 100_000_000  # characters of all names together
+MAX_TYPES = 100_000
+MAX_ROWS = 2_000_000  # of one table
+MAX_BASES = 1000
+MAX_TEXT = 50_000_000  # characters of all names together
 VISIBLE_MEMBER = {4, 5, 6}  # protected, protected internal, public
 ACCESSORS = ("get_", "set_", "add_", "remove_")
 
 
-@dataclass
+@dataclass(slots=True)
 class TypeInfo:
     """A type by its full name: ``Lib.Outer.Inner<>`` stands for ``Inner`1`` in ``Outer``."""
 
@@ -116,6 +118,42 @@ def _find_metadata(data: bytes) -> int | None:
     return position(struct.unpack_from("<I", data, position(runtime) + 8)[0])
 
 
+class _Table:
+    """The rows, which are only unpacked when needed: a list would take much more memory."""
+
+    def __init__(self, data: memoryview, layout: struct.Struct) -> None:
+        self.data = data
+        self.layout = layout
+
+    def __len__(self) -> int:
+        return len(self.data) // self.layout.size
+
+    def __getitem__(self, index: int) -> tuple[int, ...]:
+        if not 0 <= index < len(self):
+            raise IndexError("no such row")
+        return self.layout.unpack_from(self.data, index * self.layout.size)
+
+    def __iter__(self) -> Iterator[tuple[int, ...]]:
+        return self.layout.iter_unpack(self.data)
+
+
+class _Ranges:
+    """The rows that belong to each type. They are in the same order as the types."""
+
+    def __init__(self, table: _Table) -> None:
+        self.rows = iter(table)
+        self.position = 1
+
+    def part(self, first: int, last: int | None) -> Iterator[tuple[int, ...]]:
+        """From row ``first`` to before ``last``, both counted from 1."""
+        for _ in islice(self.rows, max(first - self.position, 0)):
+            self.position += 1
+        count = None if last is None else max(last - self.position, 0)
+        for row in islice(self.rows, count):
+            self.position += 1
+            yield row
+
+
 class _Reader:
     def __init__(self, data: bytes, root: int) -> None:
         self.data = data
@@ -171,12 +209,14 @@ class _Reader:
             if position > len(self.data):
                 raise ValueError("a table is outside of the file")
 
-    def table(self, number: int) -> list[tuple[int, ...]]:
+    def table(self, number: int) -> _Table:
         if number not in self.layout:
-            return []
+            return _Table(memoryview(b""), struct.Struct("B"))
+        if self.rows[number] > MAX_ROWS:
+            raise ValueError("it has too many entries")
         start, layout = self.layout[number]
         end = start + layout.size * self.rows[number]
-        return list(layout.iter_unpack(self.data[start:end]))
+        return _Table(memoryview(self.data)[start:end], layout)
 
     def string(self, offset: int) -> str:
         if offset not in self._names:
@@ -204,16 +244,21 @@ class _Reader:
         outer = {inner - 1: owner - 1 for inner, owner in self.table(NESTED)}
         found: list[TypeInfo] = []
 
-        def chain(index: int, above: dict[int, int]) -> Iterator[int]:
+        def chain(index: int, above: Callable[[int], int | None]) -> Iterator[int]:
             for _ in range(MAX_NESTED):
                 yield index
-                if index not in above:
+                following = above(index)
+                if following is None:
                     return
-                index = above[index]
+                index = following
             raise ValueError("types are nested too deeply")
 
+        def above_ref(index: int) -> int | None:
+            scope = refs[index][0]
+            return (scope >> 2) - 1 if scope & 3 == 3 and scope >> 2 else None
+
         for index, row in enumerate(types):
-            around = list(chain(index, outer))
+            around = list(chain(index, outer.get))
             namespace = self.string(types[around[-1]][2])
             names = [display(self.string(types[i][1])) for i in reversed(around)]
             levels = [types[i][0] & 7 for i in around]
@@ -221,8 +266,6 @@ class _Reader:
             visible = levels[-1] == 1 and all(level in (2, 4, 7) for level in levels[:-1])
             full = self._join(namespace, *names)
             found.append(TypeInfo(full, namespace, visible, bool(row[0] & 0x20)))
-
-        above_refs = {i: (r[0] >> 2) - 1 for i, r in enumerate(refs) if r[0] & 3 == 3 and r[0] >> 2}
 
         def named(coded: int) -> str:
             """The full name of a base type; empty if it is a generic one."""
@@ -234,21 +277,19 @@ class _Reader:
             if kind == 2:
                 coded = self._generic(specs[index][0]) if index < len(specs) else 0
                 return named(coded) if coded and coded & 3 != 2 else ""
-            around = list(chain(index, above_refs))
+            around = list(chain(index, above_ref))
             names = [display(self.string(refs[i][1])) for i in reversed(around)]
             return self._join(self.string(refs[around[-1]][2]), *names)
 
         specs = self.table(TYPE_SPEC)
-        fields, methods = self.table(FIELD), self.table(METHOD)
+        fields, methods = _Ranges(self.table(FIELD)), _Ranges(self.table(METHOD))
         for index, (item, row) in enumerate(zip(found, types, strict=True)):
             if row[3]:
                 item.bases.add(named(row[3]))
             following = types[index + 1] if index + 1 < len(types) else None
-            last_field = following[4] - 1 if following else len(fields)
-            last_method = following[5] - 1 if following else len(methods)
-            for flags, offset, _ in fields[max(row[4] - 1, 0) : last_field]:
+            for flags, offset, _ in fields.part(row[4], following[4] if following else None):
                 self._add(item, flags, self.string(offset))
-            for method in methods[max(row[5] - 1, 0) : last_method]:
+            for method in methods.part(row[5], following[5] if following else None):
                 name = self.string(method[3])
                 self._add(item, method[2], name)
                 if method[2] & 0x800 and name.startswith(ACCESSORS):
@@ -259,7 +300,10 @@ class _Reader:
                 (owner.static if row[0] & 7 in (2, 4, 7) else owner.hidden).add(simple)
         for index, coded in self.table(INTERFACE):
             if found[index - 1].is_interface:
-                found[index - 1].bases.add(named(coded))
+                bases = found[index - 1].bases
+                bases.add(named(coded))
+                if len(bases) > MAX_BASES:
+                    raise ValueError("a type has too many bases")
         forwards = {
             self._join(self.string(space), display(self.string(name)))
             for _, _, name, space, _ in self.table(EXPORTED)

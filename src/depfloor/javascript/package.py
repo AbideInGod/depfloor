@@ -12,13 +12,14 @@ import posixpath
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
+from itertools import count
 from typing import Any
 
 from ..api import State
 from .commonjs import read_commonjs
 from .holders import changes, changes_unnamed, uses_this
 from .options import Functions
-from .tokens import Tokens, closing, names_in_braces, tokenize
+from .tokens import TokenCache, Tokens, closing, names_in_braces, tokenize
 
 SCRIPTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts")
 TYPES = (".d.ts", ".d.mts", ".d.cts")
@@ -39,6 +40,12 @@ INHERITED = {
 MAX_FOLLOWED = 5_000
 MAX_FOREIGN = 50
 MAX_TOKENIZED = 16 * 1024 * 1024  # of source, to see who changes a module
+MAX_TOKENIZED_AGAIN = 64 * 1024 * 1024  # because other files were used in the meantime
+MAX_READ = 32 * 1024 * 1024  # of source, to find what it exports
+MAX_LOADS = 200_000  # places in a package that load a file
+MAX_TARGET = 1_000  # characters of a path in "exports"
+TOKENS = TokenCache(4_000_000)
+NUMBERS = count()
 MAX_DEPTH = 3  # packages that pass on names of other packages
 
 # Ways to pass on everything that another package exports.
@@ -109,6 +116,7 @@ class _File:
     annotated: bool = False
     complete: bool = True
     is_module: bool = False
+    skipped: bool = False  # as reading it would take too long
 
 
 class JsPackage:
@@ -135,8 +143,14 @@ class JsPackage:
         } - {str(self.manifest.get("name"))}
         self._foreign_states: dict[tuple[str, str, int], State] = {}
         self._mentions: dict[tuple[str, int], bool] = {}
-        self._tokens: dict[str, Tokens] = {}
-        self._tokenized = 0
+        self.size = sum(len(data) for data in files.values() if data)  # roughly, in memory
+        self._number = next(NUMBERS)
+        self._reliable: dict[str, bool] = {}  # for each file that was split into tokens
+        self._tokenized = self._tokenized_again = self._read_bytes = 0
+        self._exported: dict[str, _File] = {}
+        self._mains: dict[str, str | None] = {}
+        self._loads: dict[str, dict[str, list[int]]] = {}
+        self._using_this: dict[str, bool] = {}
         self._users: dict[str, set[str]] | None = None
         self._changed: dict[str, bool] = {}
         self._set_on_objects: dict[str, bool] = {}
@@ -178,6 +192,8 @@ class JsPackage:
             return state
         found = [self._exports(entry) for entry in entries]
         certain = all(file.complete for file in found)
+        if any(file.skipped for file in found) and (symbol.of_default or symbol.name == "default"):
+            return State.UNKNOWN
         if symbol.name == "default":
             # Everything but an ES module can be imported as a whole.
             provided = ["default" in file.names or not file.is_module for file in found]
@@ -306,8 +322,12 @@ class JsPackage:
         for extension in EXTENSIONS:
             if path + extension in self.files:
                 return path + extension
-        main = self._manifest(posixpath.join(path, "package.json")).get("main")
-        for index in ([main] if isinstance(main, str) else []) + ["index"]:
+        if path not in self._mains:
+            main = self._manifest(posixpath.join(path, "package.json")).get("main")
+            self._mains[path] = main if isinstance(main, str) else None
+        for index in (self._mains[path], "index"):
+            if index is None:
+                continue
             for extension in EXTENSIONS:
                 file = posixpath.normpath(posixpath.join(path, index)) + extension
                 if file in self.files:
@@ -318,6 +338,11 @@ class JsPackage:
 
     def _exports(self, entry: str) -> _File:
         """The names that a file exports, including those of files that it re-exports."""
+        if entry not in self._exported:
+            self._exported[entry] = self._all_exports(entry)
+        return self._exported[entry]
+
+    def _all_exports(self, entry: str) -> _File:
         found = _File(is_module=self._file(entry).is_module)
         pending = [(entry, False)]
         seen = set()
@@ -333,6 +358,7 @@ class JsPackage:
             found.names |= file.names - {"default"} if starred else file.names
             found.unsure |= file.unsure
             found.complete &= file.complete
+            found.skipped |= file.skipped
             if not file.is_module and not file.annotated and found.complete:
                 found.complete = not self._is_changed(path) and not self._gets_this(path)
             for star in file.stars:
@@ -356,8 +382,10 @@ class JsPackage:
                 self.files.get(target) or b""
             ):  # fmt: skip
                 continue
-            tokens = self._tokenize(target)
-            if tokens is None or uses_this(tokens):
+            if target not in self._using_this:
+                tokens = self._tokenize(target)
+                self._using_this[target] = tokens is None or uses_this(tokens)
+            if self._using_this[target]:
                 return True
         return False
 
@@ -374,6 +402,7 @@ class JsPackage:
         """Which files load each file, or None if that cannot be told."""
         if self._users is None:
             self._users = {}
+            loads = 0
             for path, data in self.files.items():
                 if not path.endswith(SCRIPTS) or path.endswith(TYPES):
                     continue
@@ -382,21 +411,37 @@ class JsPackage:
                     self._users = {"": set()}
                     break
                 for found in PATHS.finditer(data):
+                    loads += 1
+                    if loads > MAX_LOADS:
+                        break
                     target = self._resolve(_join(path, found[1].decode("utf-8", "replace")))
                     if target:
                         self._users.setdefault(target, set()).add(path)
+                if loads > MAX_LOADS:
+                    self._users = {"": set()}
+                    break
         return None if "" in self._users else self._users
 
     def _tokenize(self, path: str) -> Tokens | None:
         """The tokens of a file, or None if they are not reliable or it would take too long."""
-        if path not in self._tokens:
+        if self._reliable.get(path) is False:
+            return None
+        key = self._number, path
+        tokens = TOKENS.get(key)
+        if tokens is None:
             data = self.files[path] or b""
-            self._tokenized += len(data)
-            if self._tokenized > MAX_TOKENIZED:
+            if path in self._reliable:
+                self._tokenized_again += len(data)
+            else:
+                self._tokenized += len(data)
+            if self._tokenized > MAX_TOKENIZED or self._tokenized_again > MAX_TOKENIZED_AGAIN:
                 return None
-            self._tokens[path] = tokenize(data.decode("utf-8", "replace"))
-        tokens = self._tokens[path]
-        return tokens if tokens.reliable else None
+            tokens = tokenize(data.decode("utf-8", "replace"))
+            self._reliable[path] = tokens.reliable
+            if not tokens.reliable:
+                return None
+            TOKENS.add(key, tokens)
+        return tokens
 
     def _changes_unnamed(self, path: str) -> bool:
         tokens = self._tokenize(path)
@@ -407,20 +452,26 @@ class JsPackage:
         if not is_default and b"__esModule" in (self.files[user] or b""):
             return False  # Both were ES modules, which cannot change each other.
         tokens = self._tokenize(user)
-        return tokens is None or any(
-            token.kind == "string"
-            and token.value.startswith(".")
-            and self._resolve(_join(user, token.value)) == path
-            and changes(tokens, index, is_default)
-            for index, token in enumerate(tokens)
-        )
+        if tokens is None:
+            return True
+        if user not in self._loads:
+            self._loads[user] = {}
+            for index, token in enumerate(tokens):
+                if token.kind == "string" and token.value.startswith("."):
+                    target = self._resolve(_join(user, token.value))
+                    if target:
+                        self._loads[user].setdefault(target, []).append(index)
+        return any(changes(tokens, i, is_default) for i in self._loads[user].get(path, ()))
 
     def _file(self, path: str) -> _File:
         if path not in self._read:
             data = self.files.get(path)
             if data is None or not path.endswith(SCRIPTS):
                 self._read[path] = _File(complete=False)
+            elif self._read_bytes + len(data) > MAX_READ:
+                self._read[path] = _File(complete=False, skipped=True)
             else:
+                self._read_bytes += len(data)
                 self._read[path] = _read_exports(data)
         return self._read[path]
 
@@ -450,6 +501,8 @@ def _select(exports: Any, subpath: str) -> Any:
 
 def _fill(target: Any, middle: str, folder: bool) -> Any:
     if isinstance(target, str):
+        if len(target) > MAX_TARGET:
+            return ""
         return target + middle if folder else target.replace("*", middle)
     if isinstance(target, list):
         return [_fill(t, middle, folder) for t in target]

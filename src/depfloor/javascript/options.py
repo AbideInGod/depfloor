@@ -16,6 +16,7 @@ from .tokens import Tokens, closing, names_in_braces
 MAX_CALLS = 3  # functions that hand the object on to each other
 MAX_STEPS = 50  # files and variables to go through for one function
 MAX_WORK = 200  # functions to read for one option
+MAX_TOKENS = 2_000_000  # in all of these functions
 
 CONDITIONS = {"if", "while", "Boolean"}
 COMPARES = {"&&", "===", "!==", "==", "!="}
@@ -36,6 +37,7 @@ class Functions:
         self.resolve = resolve
         self.stars_of = stars_of
         self.work = 0
+        self.tokens = 0
 
     def state(self, path: str, name: str, position: int, option: str) -> State:
         return self._all_read(self._exported(path, name, MAX_STEPS), position, option, MAX_CALLS)
@@ -75,9 +77,7 @@ class Functions:
         if steps <= 0:
             return []
         declared = []
-        for index, token in enumerate(tokens):
-            if token.kind != "name" or token.text != name:
-                continue
+        for index in tokens.names.get(name, ()):
             before, after = text_at(tokens, index - 1), text_at(tokens, index + 1)
             if before in ("function", "class") or (
                 before == "*" and text_at(tokens, index - 2) == "function"
@@ -141,6 +141,9 @@ class Functions:
             while last < len(tokens) and text_at(tokens, last) not in (";", ",", ")", "}", "]"):
                 last = closing(tokens, last) if text_at(tokens, last) in ("(", "[", "{") else last
                 last += 1
+        self.tokens += last - start
+        if self.tokens > MAX_TOKENS:
+            return State.UNKNOWN
         inside = [text_at(tokens, i) for i in range(start, last + 1)]
         unclear = "arguments" in inside or "eval" in inside
         first = _parameter(tokens, start, position)
@@ -295,8 +298,8 @@ def _listed(tokens: Tokens, brace: int, name: str) -> Iterator[tuple[str, str]]:
 
 def _imports(tokens: Tokens, name: str) -> Iterator[tuple[str, str]]:
     """The file and the name there, for a name that an import statement binds."""
-    for index, token in enumerate(tokens):
-        if token.text != "import" or token.kind != "name" or text_at(tokens, index + 1) != "{":
+    for index in tokens.names.get("import", ()):
+        if text_at(tokens, index + 1) != "{":
             continue
         end = closing(tokens, index + 1)
         if text_at(tokens, end + 1) == "from" and end + 2 < len(tokens):
@@ -308,8 +311,8 @@ def _imports(tokens: Tokens, name: str) -> Iterator[tuple[str, str]]:
 def _required(tokens: Tokens, name: str) -> str | None:
     """The file in ``const name = require("./file")``."""
     found = []
-    for index, token in enumerate(tokens[:-5]):
-        if token.kind == "name" and token.text == name and text_at(tokens, index + 1) == "=":
+    for index in tokens.names.get(name, ()):
+        if index < len(tokens) - 5 and text_at(tokens, index + 1) == "=":
             is_call = [text_at(tokens, i) for i in (index + 2, index + 3)] == ["require", "("]
             found.append(tokens[index + 4].value if is_call else "")
     return found[0] or None if len(found) == 1 else None

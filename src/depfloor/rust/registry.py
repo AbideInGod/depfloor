@@ -10,6 +10,7 @@ from pathlib import Path
 
 from ..api import ArchiveError, read_tar
 from ..index import MAX_ARCHIVE, MAX_INDEX, PackageIndexError, cache_dir, check_url, get, store
+from ..javascript.registry import Budget
 from ..javascript.semver import Range, SemVer
 from .crate import Crate, Resolver
 
@@ -42,6 +43,7 @@ class CrateRegistry:
         self.url = url.removeprefix("sparse+").rstrip("/") + "/"
         self.cache = cache or cache_dir()
         self._resolved: dict[tuple[str, str], Crate | None] = {}
+        self.budget = Budget()
         self._download: str | None = None
 
     def releases(self, name: str) -> dict[SemVer, Release]:
@@ -53,6 +55,8 @@ class CrateRegistry:
             try:
                 item = json.loads(line)
                 version = SemVer.parse(item["vers"])
+                if item["name"].lower().replace("_", "-") != name.lower().replace("_", "-"):
+                    continue
                 digest = item["cksum"].lower()
                 usable = not item.get("yanked") and re.fullmatch(r"[0-9a-f]{64}", digest)
             except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
@@ -91,11 +95,15 @@ class CrateRegistry:
         key = name, declared
         if key not in self._resolved:
             self._resolved[key] = None
+            if not self.budget.allows_another():
+                return None
             try:
                 releases = self.releases(name)
                 allowed = parse_requirement(declared).filter(releases)
                 if allowed:
-                    self._resolved[key] = self.package(releases[allowed[-1]])
+                    crate = self.package(releases[allowed[-1]])
+                    self.budget.size -= crate.size
+                    self._resolved[key] = crate
             except (PackageIndexError, ArchiveError, ValueError):
                 pass
         return self._resolved[key]

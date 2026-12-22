@@ -6,8 +6,12 @@ This is not a parser. Text in JSX may confuse it for the rest of a line.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+import threading
+from bisect import bisect_right
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from functools import cached_property
+from itertools import accumulate
 from typing import NamedTuple
 
 TOKEN = re.compile(
@@ -20,6 +24,7 @@ TOKEN = re.compile(
     """,
     re.VERBOSE | re.DOTALL,
 )
+STRING_TEXT = {quote: re.compile(rf"(?:[^{quote}\\\n]|\\.)*+", re.DOTALL) for quote in "\"'"}
 REGEX = re.compile(r"/(?![*/])(?:[^\\/\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
 # After these, a slash starts a regular expression instead of dividing.
 BEFORE_REGEX = {
@@ -71,6 +76,63 @@ class Tokens(list[Token]):
     def opening(self) -> dict[int, int]:
         return {end: start for start, end in self.pairs.items()}
 
+    @cached_property
+    def names(self) -> dict[str, list[int]]:
+        """Where each name occurs."""
+        found = defaultdict(list)
+        for index, token in enumerate(self):
+            if token.kind == "name":
+                found[token.text].append(index)
+        return dict(found)
+
+    @cached_property
+    def statements(self) -> list[int]:
+        """Where ``import`` and ``export`` occur."""
+        return sorted(self.names.get("import", []) + self.names.get("export", []))
+
+    @cached_property
+    def only_read(self) -> dict[tuple[str, bool], bool]:
+        """Answers of the function with this name."""
+        return {}
+
+
+class Ranges:
+    """Parts of a file, from one token to another, that can be inside of each other."""
+
+    def __init__(self, parts: Iterable[tuple[int, int]]) -> None:
+        ordered = sorted(parts)
+        self.starts = [start for start, _ in ordered]
+        self.ends = list(accumulate((end for _, end in ordered), max))
+
+    def __contains__(self, index: int) -> bool:
+        before = bisect_right(self.starts, index)
+        return before > 0 and index <= self.ends[before - 1]
+
+
+class TokenCache:
+    """Keeps the tokens of the files that were used last, of all packages together."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.files: dict[tuple[int, str], Tokens] = {}
+        self.size = 0
+        self._lock = threading.Lock()  # as several packages are read at the same time
+
+    def get(self, key: tuple[int, str]) -> Tokens | None:
+        with self._lock:
+            if key in self.files:
+                self.files[key] = self.files.pop(key)  # now the latest
+            return self.files.get(key)
+
+    def add(self, key: tuple[int, str], tokens: Tokens) -> None:
+        with self._lock:
+            if replaced := self.files.pop(key, None):
+                self.size -= len(replaced)
+            self.files[key] = tokens
+            self.size += len(tokens)
+            while self.size > self.limit and len(self.files) > 1:
+                self.size -= len(self.files.pop(next(iter(self.files))))
+
 
 def tokenize(source: str) -> Tokens:
     tokens = Tokens()
@@ -120,8 +182,9 @@ def tokenize(source: str) -> Tokens:
         if not match:  # Cannot happen; "." matches everything.
             break
         if character in "\"'" and match.lastgroup == "sign":
-            # The other quotes in this line are all escaped, so do not look again.
-            unclosed[character] = _line_end(source, position)
+            # The other quotes up to there are all escaped, so do not look again.
+            text = STRING_TEXT[character].match(source, position + 1)
+            unclosed[character] = text.end() if text else position
             tokens.reliable = False
         if match.lastgroup and match.lastgroup != "space":
             if match.lastgroup == "sign" and match[0] in "([{":
@@ -190,8 +253,14 @@ def names_in_braces(tokens: Tokens, start: int) -> Iterator[tuple[str, str, bool
         index += 1
         words = [t.value if t.kind == "string" else t.text for t in item]
         # { get a() {}, async *b() {} }
-        while len(words) > 1 and words[0] in MODIFIERS and words[1] not in (":", "as", "="):
-            words, item = words[1:], item[1:]
+        first = 0
+        while (
+            first + 1 < len(words)
+            and words[first] in MODIFIERS
+            and words[first + 1] not in (":", "as", "=")
+        ):
+            first += 1
+        words, item = words[first:], item[first:]
         if not item or item[0].kind not in ("name", "string"):
             continue
         if words[0] == "type" and len(words) in (2, 4) and words[1] != ":":

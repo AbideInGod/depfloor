@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,9 @@ def _relative(path: Path, root: Path) -> str:
 
 def printable(line: str) -> str:
     """Names may come from anywhere: keep them from controlling a terminal or CI."""
-    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in line)
+    text = "".join(c if c.isprintable() else ascii(c)[1:-1] for c in line)
+    # GitHub takes these for commands, the second even in the middle of a line.
+    return re.sub(r"^(\s*):(?=:)", r"\1: ", text).replace("##[", "# #[")
 
 
 def _some(versions: list[Any]) -> str:
@@ -81,6 +84,8 @@ def text(result: Result, root: Path, verbose: bool = False) -> str:
         listed = ", ".join(names if verbose else names[:3])
         more = "" if verbose or len(names) <= 3 else f" and {len(names) - 3} more"
         lines.append(f"not sure about {len(names)} of {result.names} names: {listed}{more}")
+    if result.unused and not result.checked and not verbose:
+        lines.append(f"not imported, or only with a guard: {', '.join(result.unused)}")
     count = len(result.findings)
     summary = "no problems found" if not count else f"{count} problem{'s' * (count != 1)} found"
     checked = len(result.checked)

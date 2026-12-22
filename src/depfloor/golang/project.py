@@ -7,12 +7,18 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
+from ..files import read_inside
 from ..metadata import ProjectError
 from ..pinned import PinnedDependency, PinnedProject
 
 NOT_SOURCE = {"vendor", "testdata", "node_modules"}
-IGNORE = re.compile(r"//.*\bdepfloor:\s*ignore\b")
+IGNORE = re.compile(r"\bdepfloor:\s*ignore\b")
 WORD = re.compile(r'"((?:[^"\\]|\\.)*)"|`([^`]*)`|["`].*|=>|[()\[\],]|[^\s()\[\],"`]+')
+
+
+def is_ignored(line: str) -> bool:
+    """Whether a comment in the line says so."""
+    return bool(IGNORE.search(line.partition("//")[2]))
 
 
 def directives(text: str) -> Iterator[tuple[list[str], str]]:
@@ -38,7 +44,7 @@ class GoProject(PinnedProject):
 def load_project(root: Path) -> GoProject:
     path = root / "go.mod"
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        text = read_inside(root, path.name).decode("utf-8-sig")
     except (OSError, ValueError) as exc:
         raise ProjectError(f"cannot read {path}: {exc}") from exc
     found: dict[str, str] = {}
@@ -50,7 +56,7 @@ def load_project(root: Path) -> GoProject:
                 module = name
             case ["require", name, version]:
                 found[name] = version
-                if IGNORE.search(comment):
+                if is_ignored(comment):
                     ignore.add(name)
             case ["exclude", name, version]:
                 excluded.add((name, version))
@@ -82,4 +88,6 @@ def _sources(root: Path) -> list[Path]:
             for n in names
             if n.endswith(".go") and not n.endswith("_test.go") and n[0] not in "._"
         ]
-    return sorted(files)
+    # A link could lead to a file that is not part of the project.
+    top = root.resolve()
+    return sorted(f for f in files if f.resolve().is_relative_to(top))

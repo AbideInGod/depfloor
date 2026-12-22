@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..files import MAX_SOURCE, read_source
 from .tokens import Tokens, line_starts, place, tokenize
 
 MAX_FILE = 2 * 1024 * 1024
@@ -17,7 +18,8 @@ MAX_GENERIC = 200  # tokens between < and >
 MAX_PARTS = 50  # of a name with dots
 # For files that cannot be read reliably: what looks like the declaration of a type.
 DECLARED = re.compile(
-    r"\b(?:class|struct|interface|record|enum)\s+(\w+)|\bdelegate\b[^;(){}]{0,300}?(\w+)\s*[(<]"
+    r"\b(?:class|struct|interface|record|enum)\s{1,99}+(\w{1,500}+)"
+    r"|\bdelegate\b[^;(){}]{0,300}?\b(\w{1,500}+)\s{0,99}+[(<]"
 )
 IGNORE = re.compile(r"(?:(?!//|/\*).)*+(?://|/\*).*\bdepfloor:\s*ignore\b")
 KINDS = {"class", "struct", "interface", "record", "enum", "delegate"}
@@ -88,17 +90,15 @@ class Found:
         return place(self.starts, position)
 
 
-def _decode(path: Path) -> str:
-    data = path.read_bytes()
+def _decode(path: Path, limit: int) -> str:
+    data = read_source(path, limit)
     encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
     return data.decode(encoding, "replace")
 
 
 def read_file(path: Path) -> Found:
     """Raises ``OSError``."""
-    if path.stat().st_size > MAX_FILE:
-        raise OSError("file is too large")
-    text = _decode(path)
+    text = _decode(path, MAX_FILE)
     tokens = tokenize(text)
     if not tokens.reliable:
         raise OSError("cannot be read reliably")
@@ -121,9 +121,8 @@ def declared_types(path: Path) -> set[str]:
     except (OSError, RecursionError, MemoryError):
         pass
     try:
-        if path.stat().st_size > 20 * MAX_FILE:
-            return set()
-        return {match[1] or match[2] for match in DECLARED.finditer(_decode(path))}
+        text = _decode(path, MAX_SOURCE)
+        return {match[1] or match[2] for match in DECLARED.finditer(text)}
     except (OSError, MemoryError):
         return set()
 
@@ -133,7 +132,14 @@ class _Reader:
         self.tokens = tokens
         self.found = found
         self.done: set[tuple[int, str]] = set()
+        self.steps = 20_000 + 40 * len(tokens.items)
         self.is_partial = any(t.text == "partial" for t in tokens.items if t.kind == "name")
+
+    def _look(self, count: int) -> None:
+        """Count how far this looked ahead. Only for strange files is it much, again and again."""
+        self.steps -= count
+        if self.steps < 0:
+            raise OSError("cannot be read in a reasonable time")
 
     def read(self) -> None:
         tokens = self.tokens
@@ -208,8 +214,8 @@ class _Reader:
             target[alias] = full
             self._add(name[0], start, "type")
         else:
-            known = self.found.usings | self.found.inner_usings | self.found.global_usings
-            if in_condition and full not in known:
+            known = self.found.usings, self.found.inner_usings, self.found.global_usings
+            if in_condition and not any(full in names for names in known):
                 self.found.conditional.add(full)
             elif not in_condition:
                 self.found.conditional.discard(full)
@@ -247,7 +253,9 @@ class _Reader:
             position = self._parameters(position)
         if tokens.text(position) == "(":
             if kind == "record":  # They become properties.
-                for item in range(position, min(tokens.end(position), position + 2000)):
+                last = min(tokens.end(position), position + 2000)
+                self._look(last - position)
+                for item in range(position, last):
                     if tokens.is_name(item) and tokens.text(item + 1) in (",", ")", "="):
                         self.found.shared.add(tokens.text(item))
             position = tokens.end(position) + 1
@@ -267,7 +275,9 @@ class _Reader:
             if tokens.is_name(position):
                 self.found.parameters.add(tokens.text(position))
             elif tokens.text(position) not in ("<", ",", "[", "]"):
+                self._look(position - index)
                 return position + 1
+        self._look(MAX_GENERIC)
         return index + MAX_GENERIC
 
     def _delegate(self, index: int) -> None:
@@ -275,6 +285,7 @@ class _Reader:
         tokens = self.tokens
         position = tokens.end(index) + 1 if tokens.text(index) == "(" else index
         for end in range(position, position + MAX_GENERIC):
+            self._look(1)
             text = tokens.text(end)
             if text == "(" and end > position:
                 name = end - 1
@@ -302,6 +313,7 @@ class _Reader:
                 return
             end = generic[0]
         while tokens.text(end) in ("?", "[", "]"):
+            self._look(1)
             end += 1
         following = tokens.items[end + 1] if end + 1 < len(tokens.items) else None
         if tokens.text(end) != ")" or not following or following.kind == "sign":
@@ -314,7 +326,9 @@ class _Reader:
         tokens, end = self.tokens, self.tokens.end(index)
         if tokens.text(end + 1) != "=>" and tokens.text(index - 1) != "var":
             return
-        for position in range(index + 1, min(end, index + MAX_GENERIC)):
+        last = min(end, index + MAX_GENERIC)
+        self._look(last - index)
+        for position in range(index + 1, last):
             if tokens.is_name(position) and tokens.text(position + 1) in (",", ")"):
                 self.found.values.add(tokens.text(position))
 
@@ -383,6 +397,7 @@ class _Reader:
         tokens = self.tokens
         depth, position, begins = 0, index, [index + 1]
         while position < index + MAX_GENERIC:
+            self._look(1)
             text = tokens.text(position)
             if text == "<":
                 depth += 1

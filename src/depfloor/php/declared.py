@@ -164,15 +164,18 @@ def _read_traits(tokens: Tokens, index: int, end: int, item: ClassLike, scope: S
     if tokens.text(index) != "{":
         return index
     close = tokens.end(index)
-    for position in range(index, close):
+    position = index
+    while position < close:
         if tokens.text(position).lower() == "as":
             # `a as b;` and `a as protected b;` add a method.
             last = position + 1
             while tokens.kind(last + 1) == "name":
                 last += 1
             item.methods.setdefault(tokens.text(last).lower(), Function(takes_any=True))
+            position = last
         elif tokens.text(position).lower() == "insteadof":
             item.methods.setdefault(tokens.text(position - 1).lower(), Function(takes_any=True))
+        position += 1
     return close
 
 

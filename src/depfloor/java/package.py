@@ -35,6 +35,8 @@ KNOWN = {
 # Java had some of these, and some packages bring them for other versions.
 OF_JAVA = ("java.", "javax.", "jdk.", "sun.", "com.sun.", "org.w3c.", "org.xml.")
 MAX_ABOVE = 200
+MAX_SPELLINGS = 20  # files that would be the same class in source code
+PER_FILE = 500  # bytes that remembering a file takes, about
 
 
 class JavaPackage:
@@ -45,17 +47,15 @@ class JavaPackage:
     ) -> None:
         """``elsewhere`` tells whether another package may have a class instead."""
         self.elsewhere = elsewhere
+        self.size = sum(len(path) + len(data or b"") + PER_FILE for path, data in files.items())
         self._files: dict[str, list[bytes | None]] = {}
         self._classes: dict[str, list[ClassFile] | None] = {}
         self._gone: dict[str, State] = {}
         self._names: dict[str, set[str]] = {}  # as in source code -> as in files
         for path, data in files.items():
-            name = VERSIONED.sub("", path).removesuffix(".class")
+            name = _name(path)
             self._files.setdefault(name, []).append(data)
             self._names.setdefault(in_source(name), set()).add(name)
-
-    def has(self, name: str) -> bool:
-        return name in self._names
 
     @property
     def names(self) -> list[str]:
@@ -79,6 +79,8 @@ class JavaPackage:
                 unsure = name.startswith(OF_JAVA) or self._may_inherit(name) or self.elsewhere(name)
                 self._gone[name] = State.UNKNOWN if unsure else State.MISSING
             return self._gone[name]
+        if len(files) > MAX_SPELLINGS:
+            return State.UNKNOWN
         for file in files:
             # A class is only visible if those around it are.
             outer = [file[: m.start()] for m in re.finditer(r"(?<!/)\$", file)]
@@ -117,9 +119,9 @@ class JavaPackage:
                 if item.members.get(name):
                     return State.EXISTS
                 certain &= name not in item.members
-                certain &= all(
-                    not inner.endswith("$" + name) for inner in item.inner if inner != item.name
-                )
+                certain &= name not in item.inner and "$" not in name
+                if len(item.interfaces) > MAX_ABOVE:
+                    return State.UNKNOWN
                 pending += [item.parent, *item.interfaces]
         return State.MISSING if certain else State.UNKNOWN
 
@@ -136,3 +138,11 @@ class JavaPackage:
 def in_source(name: str) -> str:
     """``a/b/C$D`` is written as ``a.b.C.D``."""
     return name.replace("/", ".").replace("$", ".")
+
+
+def _name(path: str) -> str:
+    return VERSIONED.sub("", path).removesuffix(".class")
+
+
+def in_sources(paths: list[str]) -> set[str]:
+    return {in_source(_name(path)) for path in paths}

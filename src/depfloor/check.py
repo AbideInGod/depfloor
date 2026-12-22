@@ -102,6 +102,9 @@ class Releases(Protocol):
         ...
 
 
+MAX_KEPT = 256 * 1024 * 1024  # of the source code of one dependency's versions
+
+
 class Loaded[V, P]:
     """Keeps the packages that were read, as most are needed more than once."""
 
@@ -120,9 +123,25 @@ class Loaded[V, P]:
         return self.may_have(symbol)
 
     def package(self, version: V) -> P:
-        if version not in self._packages:
-            self._packages[version] = self.load(version)
-        return self._packages[version]
+        if version in self._packages:
+            self._packages[version] = found = self._packages.pop(version)  # now the latest
+            return found
+        found = self.load(version)
+        self._packages[version] = found
+        # The two that are compared most stay; drop others that were not used for longest.
+        sizes = {v: getattr(p, "size", 0) for v, p in self._packages.items()}
+        excess = sum(sizes.values()) - MAX_KEPT
+        for old in list(sizes)[:-1]:
+            if excess <= 0:
+                break
+            if old not in self.ends():
+                excess -= sizes[old]
+                del self._packages[old]
+        return found
+
+    def ends(self) -> tuple[Any, ...]:
+        versions = getattr(self, "versions", None)
+        return (versions[0], versions[-1]) if versions else ()
 
 
 class PythonReleases(Loaded[Version, Package]):

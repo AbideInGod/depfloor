@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from ..files import read_inside
 from ..metadata import ProjectError
 from .pom import MAX_LENGTH, Required
 
@@ -48,6 +49,7 @@ ASSIGNED = re.compile(
 )
 SET = re.compile(r"""(?<!\w)set\s*+\(\s*+["']([\w.]++)["']\s*+,""")
 VARIABLE = re.compile(r"\$\{([\w.\[\]\"']{1,100})\}|\$(\w{1,100})")
+MAX_CATALOG = 1024 * 1024
 MAX_ABOVE = 5  # directories to look for the root of the build in
 
 
@@ -55,9 +57,10 @@ def find_build(root: Path) -> Path | None:
     return next((root / name for name in BUILDS if (root / name).is_file()), None)
 
 
-def _read(path: Path) -> str:
+def _read(top: Path, path: Path) -> str:
+    """A file of a project that begins in ``top``."""
     try:
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        text = read_inside(top, path.relative_to(top).as_posix()).decode("utf-8-sig", "replace")
     except OSError as exc:
         raise ProjectError(f"cannot read {path}: {exc}") from exc
     return COMMENT.sub(lambda m: m["string"] or " ", text[: 2 * 1024 * 1024])
@@ -101,22 +104,30 @@ class Gradle:
                 break
         else:
             self.folders = [root]
-        self.text = _read(build)
+        top = self.folders[-1]
+        self.text = _read(top, build)
         self.properties: dict[str, str] = {}
         self._variables: dict[str, set[str]] = {}
         for folder in reversed(self.folders):
-            self.properties.update(_properties(folder / "gradle.properties"))
+            self.properties.update(_properties(top, folder / "gradle.properties"))
             if other := find_build(folder):
-                self._assign(_read(other))
-        self.catalog: dict[str, Any] = {}
+                self._assign(_read(top, other))
+        catalog: dict[str, Any] = {}
         for folder in self.folders:
             path = folder / "gradle" / "libs.versions.toml"
             if path.is_file():
                 try:
-                    self.catalog = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+                    data = read_inside(top, path.relative_to(top).as_posix())
+                    if len(data) > MAX_CATALOG:
+                        raise OSError("file is too large")
+                    catalog = tomllib.loads(data.decode("utf-8-sig"))
                 except (OSError, ValueError, RecursionError) as exc:
                     raise ProjectError(f"cannot read {path}: {exc}") from exc
                 break
+        self._versions, self._libraries, self._bundles = (
+            _normalized(catalog.get(k)) for k in ("versions", "libraries", "bundles")
+        )
+        self._used: dict[str, Sequence[Required]] = {}
         self.dependencies: list[Required] = []
         self.unclear: list[str] = []  # what is only known when the build runs
         self.platforms: list[Required] = []  # the BOMs that give versions to the others
@@ -178,7 +189,9 @@ class Gradle:
             return [Required(group, name, version, classifier=classifier)], match.end()
         if match := CATALOG.match(self.text, position):
             alias = re.sub(r"(?:\.(?:get|asProvider))+$", "", match[1].replace("()", ""))
-            library = self._aliased(alias)
+            # A bundle can be long, so what is in it only counts once.
+            library = self._used.get(alias) or self._aliased(alias)
+            self._used[alias] = library[:1]
             return [*library] if library else [f"libs.{alias}"], match.end()
         match = SCRIPTED.match(self.text, position)
         if match and match[1].partition(".")[0] not in NOT_PACKAGES:
@@ -213,24 +226,26 @@ class Gradle:
         """``?`` if it is not known."""
         name = _plain_name(name)
         values = self._variables.get(name, set())
+        found = self.properties.get(name, "?") if not values else "?"
         if len(values) == 1:
-            return next(iter(values))
-        return self.properties.get(name, "?") if not values else "?"
+            found = next(iter(values))
+        return found if len(found) <= MAX_LENGTH else "?"
 
     def _fill(self, text: str) -> str:
         """Replace the variables. Those that are not known stay."""
 
         def value(match: re.Match[str]) -> str:
             found = self._variable(match[1] or match[2])
-            return match[0] if found == "?" or len(found) > MAX_LENGTH else found
+            return match[0] if found == "?" else found
 
-        return VARIABLE.sub(value, text) if len(text) <= MAX_LENGTH else "$"
+        filled = VARIABLE.sub(value, text) if len(text) <= MAX_LENGTH else "$"
+        return filled if len(filled) <= MAX_LENGTH else "$"
 
     def _aliased(self, alias: str) -> Sequence[Required]:
         """What ``libs.some.name`` stands for in the catalog."""
-        libraries = _normalized(self.catalog.get("libraries"))
+        libraries = self._libraries
         if alias.startswith("bundles."):
-            names = _normalized(self.catalog.get("bundles")).get(alias.removeprefix("bundles."))
+            names = self._bundles.get(alias.removeprefix("bundles."))
             entries = [
                 libraries.get(_plain(n))
                 for n in (names if isinstance(names, list) else [])
@@ -242,21 +257,28 @@ class Gradle:
 
     def _library(self, entry: Any) -> Required | None:
         if isinstance(entry, str):
-            parts = entry.split(":")
+            parts = entry[: 3 * MAX_LENGTH].split(":")
             return Required(*parts) if len(parts) in (2, 3) else None
         if not isinstance(entry, dict):
             return None
-        module = str(entry.get("module") or f"{entry.get('group')}:{entry.get('name')}")
-        group, _, artifact = module.partition(":")
+        group, artifact = entry.get("group"), entry.get("name")
+        if isinstance(module := entry.get("module"), str):
+            group, _, artifact = module.partition(":")
+        if not isinstance(group, str) or not isinstance(artifact, str):
+            return None
+        if len(group) + len(artifact) > MAX_LENGTH:
+            return None
         version = entry.get("version", "")
         if isinstance(version, dict) and "ref" in version:
-            versions = _normalized(self.catalog.get("versions"))
-            version = versions.get(_plain(str(version["ref"])), "?")
+            ref = version["ref"]
+            version = self._versions.get(_plain(ref), "?") if isinstance(ref, str) else "?"
         if isinstance(version, dict):
             version = next(
                 (version[k] for k in ("strictly", "require", "prefer") if k in version), "?"
             )
-        return Required(group, artifact, str(version))
+        if not isinstance(version, str) or len(version) > MAX_LENGTH:
+            version = "?"
+        return Required(group, artifact, version)
 
 
 def _plain_name(name: str) -> str:
@@ -271,9 +293,9 @@ def _normalized(table: Any) -> dict[str, Any]:
     return {_plain(k): v for k, v in table.items()} if isinstance(table, dict) else {}
 
 
-def _properties(path: Path) -> dict[str, str]:
+def _properties(top: Path, path: Path) -> dict[str, str]:
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = read_inside(top, path.relative_to(top).as_posix()).decode("utf-8", "replace")
     except OSError:
         return {}
     found = {}

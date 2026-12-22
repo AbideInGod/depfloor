@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from itertools import accumulate
 from pathlib import Path
 
+from ..files import read_source
 from ..usage import Usage
 from .declared import KINDS, is_declaration
 from .names import RESERVED, Scope, read_import
@@ -50,10 +51,7 @@ class Found:
 
 
 def read_file(path: Path) -> Found:
-    data = path.read_bytes()
-    if len(data) > MAX_FILE:
-        raise OSError("file is too large")
-    text = data.decode("utf-8", "replace")
+    text = read_source(path, MAX_FILE).decode("utf-8", "replace")
     tokens = tokenize(text)
     if not tokens.reliable:
         raise OSError("cannot be read reliably")
@@ -80,6 +78,11 @@ class _Reader:
         self.scope = Scope()
         self.asked: list[tuple[str | None, int]] = []  # names and positions; None if unclear
         self.mentioned: list[tuple[str, int]] = []
+        self.php_versions = [
+            index
+            for index, token in enumerate(tokens.items)
+            if token.kind == "name" and token.text.strip("\\") == "PHP_VERSION"
+        ]
         self.bodies = self._bodies()
         self.starts = [start for start, _ in self.bodies]
         tried = sorted(self._tried())
@@ -259,8 +262,9 @@ class _Reader:
         if word in ASKS:
             self._asked(index + 1, word)
         elif word == "version_compare":
-            inside = range(index + 2, tokens.end(index + 1))
-            of_php = any(tokens.text(i).strip("\\") == "PHP_VERSION" for i in inside)
+            near = bisect_left(self.php_versions, index + 2)
+            inside = self.php_versions[near : near + 1]
+            of_php = bool(inside) and inside[0] < tokens.end(index + 1)
             self.asked.append((None if of_php else "", tokens.items[index].position))
         elif word not in RESERVED and word not in KEYWORDS:
             if "\\" not in text and self.scope.namespace and word not in self.scope.functions:

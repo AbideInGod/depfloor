@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 
-from ..javascript.tokens import Token, Tokens, closing
+from ..javascript.tokens import Ranges, Token, Tokens, closing
 
-__all__ = ["Token", "Tokens", "closing", "tokenize"]
+__all__ = ["Ranges", "Token", "Tokens", "closing", "tokenize"]
+
+MAX_SEGMENTS = 30  # of a path in a `use`
 
 TOKEN = re.compile(
     r"""
@@ -22,6 +24,10 @@ TOKEN = re.compile(
     re.VERBOSE | re.DOTALL,
 )
 COMMENT = re.compile(r"/\*|\*/")
+
+
+class TooComplexError(OSError):
+    """The code has something that real code never has and that would take much memory."""
 
 
 def tokenize(source: str) -> Tokens:
@@ -122,6 +128,8 @@ def use_tree(tokens: Tokens, index: int) -> tuple[list[tuple[tuple[str, ...], st
         elif tokens[index].kind == "name":
             is_variable = tokens[index - 1].text == "$" and text != "crate"  # of a macro
             path = (*path, f"${text}" if is_variable else text)
+            if len(path) > MAX_SEGMENTS:
+                raise TooComplexError(f"a path has more than {MAX_SEGMENTS} parts")
             last = index
         elif text not in ("::", "$"):
             break

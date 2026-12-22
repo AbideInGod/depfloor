@@ -39,10 +39,15 @@ DEFAULT_INDEX = "https://pypi.org/simple/"
 INDEX_HEADERS = {"Accept": "application/vnd.pypi.simple.v1+json", "Accept-Encoding": "gzip"}
 TAIL = 1024 * 1024
 ATTEMPTS = 3
+MAX_SECONDS = 600  # for one download
 
 
 class PackageIndexError(Exception):
     """An index or download problem; the message is meant for the user."""
+
+    def __init__(self, message: str) -> None:
+        # The address of an index can have a password in it: https://user:password@host/
+        super().__init__(re.sub(r"//[^/\s@]*@", "//", message))
 
 
 class TooLargeError(PackageIndexError):
@@ -91,6 +96,22 @@ class _SafeRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _receive(response: Any, limit: int, deadline: float) -> bytes:
+    """The timeout of a connection starts anew with each byte, so there is a deadline, too."""
+    parts = []
+    left = limit + 1
+    while left > 0 and (part := response.read1(min(left, 1024 * 1024))):
+        parts.append(part)
+        left -= len(part)
+        if time.monotonic() > deadline:
+            raise ValueError("it takes too long")
+    received = b"".join(parts)
+    expected = response.length  # what is still missing, if the server said how much there is
+    if left > 0 and expected:
+        raise OSError(f"the connection ended {expected} bytes early")
+    return received
+
+
 def get(
     url: str, limit: int, headers: dict[str, str] | None = None
 ) -> tuple[bytes, HTTPMessage, str]:
@@ -98,11 +119,12 @@ def get(
     opener = urllib.request.build_opener(_SafeRedirects)
     agent = {"User-Agent": f"depfloor/{__version__}"}
     request = urllib.request.Request(url, headers=agent | (headers or {}))
+    deadline = time.monotonic() + MAX_SECONDS
     try:
         for attempt in range(ATTEMPTS):
             try:
                 with opener.open(request, timeout=30) as response:
-                    body: bytes = response.read(limit + 1)
+                    body = _receive(response, limit, deadline)
                     received: HTTPMessage = response.headers
                     final_url: str = response.url
                 break

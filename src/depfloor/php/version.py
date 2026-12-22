@@ -9,6 +9,7 @@ from functools import total_ordering
 STABILITIES = ("dev", "alpha", "beta", "rc", "", "patch")
 STABLE = STABILITIES.index("")
 SUFFIX = r"(?:[._-]?(dev|alpha|a|beta|b|rc|stable|patch|pl|p)[.-]?(\d{0,9}))?"
+MAX_CONDITIONS = 200  # in one constraint
 VERSION = re.compile(rf"v?(\d{{1,15}}(?:\.\d{{1,15}}){{0,3}}){SUFFIX}(?:\+[\w.-]+)?", re.IGNORECASE)
 WILDCARD = re.compile(r"v?(\d{1,15}(?:\.\d{1,15}){0,2})(?:\.[*xX])+")
 FLAG = re.compile(r"@(dev|alpha|beta|rc|stable)$", re.IGNORECASE)
@@ -85,7 +86,9 @@ class Constraint:
     def parse(cls, text: str) -> Constraint:
         """Raises ``ValueError`` for branches and other things that are not ranges."""
         parts = [part.strip() for part in re.split(r"\|\|?", text)]
-        found = [_alternative(part) for part in parts]
+        found = [_alternative(part) for part in parts[: MAX_CONDITIONS + 1]]
+        if sum(len(conditions) for conditions, _ in found) > MAX_CONDITIONS:
+            raise ValueError("too many conditions")
         return cls(text, [c for c, _ in found], min(s for _, s in found))
 
     @property

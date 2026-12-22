@@ -15,6 +15,7 @@ PARTIAL = re.compile(
     rf"[v=\s]*({NUMBER}|[xX*])(?:\.({NUMBER}|[xX*])(?:\.({NUMBER}|[xX*])"
     r"(?:-?([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?)?)?"
 )
+MAX_CONDITIONS = 200  # in one range
 OPERATOR = re.compile(r"(\^|~>?|[<>]=?|=)?\s*(.*)")
 
 
@@ -77,7 +78,11 @@ class Range:
     @classmethod
     def parse(cls, text: str) -> Range:
         """Raises ``ValueError`` for tags, URLs and other things that are not ranges."""
-        return cls(text, [_alternative(part.strip()) for part in text.split("||")])
+        parts = text.split("||", MAX_CONDITIONS)
+        alternatives = [_alternative(part.strip()) for part in parts[:MAX_CONDITIONS]]
+        if len(parts) > MAX_CONDITIONS or sum(map(len, alternatives)) > MAX_CONDITIONS:
+            raise ValueError("too many conditions")
+        return cls(text, alternatives)
 
     @property
     def has_floor(self) -> bool:

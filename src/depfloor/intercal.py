@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .api import Symbol
 from .check import Finding, Result
+from .files import line_and_column, line_starts, read_source
 from .metadata import ProjectError
 from .usage import Usage
 
@@ -111,9 +112,7 @@ def check(root: Path) -> Result:
     findings: dict[tuple[str, str], Finding] = {}
     for path in programs:
         try:
-            data = path.read_bytes()
-            if len(data) > MAX_FILE:
-                raise ValueError("file is too large")
+            data = read_source(path, MAX_FILE)
         except (OSError, ValueError) as exc:
             result.unparsed.append((path, str(exc)))
             continue
@@ -133,6 +132,7 @@ def check(root: Path) -> Result:
         name = "C-INTERCAL" if said[2] else "INTERCAL"
         declared = f"0.{minor}" if said[2] else "72"
         result.checked.append((path.name, said[1], "C-INTERCAL 0.28"))
+        starts = line_starts(text)
         for feature, version, position in used:
             if version <= minor:
                 continue
@@ -142,8 +142,7 @@ def check(root: Path) -> Result:
                 (said[1], feature),
                 Finding(name, said[1], symbol, "too-new", declared, added, added, []),
             )
-            line = text.count("\n", 0, position) + 1
-            column = position - text.rfind("\n", 0, position)
+            line, column = line_and_column(starts, position)
             finding.usages.append(Usage(symbol, path, line, column))
     result.findings = list(findings.values())
     return result

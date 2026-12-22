@@ -128,7 +128,8 @@ def _may_have_moved(symbol: PhpSymbol, unread: set[str], registry: PhpRegistry) 
             releases = registry.releases(name)
         except PackageIndexError:
             continue
-        if any(release.autoload.may_have(symbol.name) for release in releases.values()):
+        autoloads = {id(r.autoload): r.autoload for r in releases.values()}
+        if any(autoload.may_have(symbol.name) for autoload in autoloads.values()):
             return True
     return False
 

@@ -51,14 +51,17 @@ class Tokens:
         return self.closing.get(index, len(self.items))
 
 
+MAX_TOKENS = 1_000_000
+
+
 def tokenize(text: str) -> Tokens:
     found = Tokens()
     items = found.items
     position = 0
     while position < len(text):
         match = TOKEN.match(text, position)
-        if not match:
-            found.reliable = False  # A string or comment that never ends.
+        if not match or len(items) > MAX_TOKENS:
+            found.reliable = False  # Too large, or a string or comment that never ends.
             break
         kind = match.lastgroup or ""
         if kind == "newline" or (kind == "comment" and "\n" in match[0]):

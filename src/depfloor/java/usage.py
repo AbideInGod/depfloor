@@ -8,10 +8,13 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..files import read_source
 from ..pinned import Name
 from ..usage import Usage
 
 MAX_FILE = 4 * 1024 * 1024
+MAX_TOKENS = 1_000_000
+MAX_NAME = 500
 TOKEN = re.compile(
     r"""(?P<skip>\s++|//[^\r\n]*+|/\*(?:.*?\*/|.*\Z))
     | (?P<text>\"\"\"(?:[^\\"]|\\.|"(?!""))*+(?:\"\"\"|\Z)
@@ -39,18 +42,20 @@ class Token:
 
 
 def tokenize(text: str) -> list[Token]:
-    return [
-        Token(match.lastgroup or "", match[0] if match.lastgroup != "text" else "", match.start())
-        for match in TOKEN.finditer(text)
-        if match.lastgroup != "skip"
-    ]
+    """Raises ``OSError`` if there are too many."""
+    found = []
+    for match in TOKEN.finditer(text):
+        kind = match.lastgroup or ""
+        if kind == "skip":
+            continue
+        found.append(Token(kind, "" if kind == "text" else match[0], match.start()))
+        if len(found) > MAX_TOKENS:
+            raise OSError("file is too large")
+    return found
 
 
 def read_file(path: Path) -> list[Usage]:
-    data = path.read_bytes()
-    if len(data) > MAX_FILE:
-        raise OSError("file is too large")
-    text = data.decode("utf-8-sig", "replace")
+    text = read_source(path, MAX_FILE).decode("utf-8-sig", "replace")
     starts = [0, *(m.end() for m in re.finditer(r"\n", text))]
     lines = text.split("\n")
     ignored: dict[int, bool] = {}
@@ -83,6 +88,8 @@ def find(tokens: list[Token]) -> Iterator[tuple[Name, int]]:
         parts = texts[start:end:2]
         position = tokens[start].position if start < size else 0
         index = end
+        if sum(map(len, parts)) + len(parts) > MAX_NAME:
+            continue
         if len(parts) < 2 or any(dot != "." for dot in texts[start + 1 : end : 2]):
             continue
         if parts[-1] == "*":
@@ -105,11 +112,11 @@ def find(tokens: list[Token]) -> Iterator[tuple[Name, int]]:
             or tokens[place + 2 if place + 2 < size else place].kind != "name"
         ):
             continue
-        if member in NOT_MEMBERS:
+        if member in NOT_MEMBERS or len(member) > MAX_NAME:
             continue
         yield Name(full, member), tokens[place].position
         after = texts[place + 4] if texts[place + 3] == "." else ""
-        if after.isidentifier() and after not in NOT_MEMBERS:
+        if after.isidentifier() and len(after) <= MAX_NAME and after not in NOT_MEMBERS:
             # Only counts if the member is a class.
             yield Name(f"{full}.{member}", after), tokens[place].position
 

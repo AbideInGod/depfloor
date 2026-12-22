@@ -20,6 +20,7 @@ TOKEN = re.compile(
     re.VERBOSE,
 )
 OPEN = re.compile(r"<\?(?:php\b|=)", re.IGNORECASE)
+MAX_NAME = 300  # characters; imports and namespaces can repeat a name many times
 MAX_NESTED = 50  # strings in code in strings
 PAIRS = {")": "(", "]": "[", "}": "{"}
 
@@ -107,7 +108,8 @@ def _read(text: str, position: int, found: Tokens) -> int:
         elif kind in ("variable", "name", "number", "sign"):
             if match[0].lower() == "__halt_compiler":
                 return len(text)
-            found.items.append(Token(kind, match[0], position))
+            found.reliable &= len(match[0]) <= MAX_NAME
+            found.items.append(Token(kind, match[0][:MAX_NAME], position))
         position = match.end()
     return position
 

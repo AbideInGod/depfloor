@@ -1,7 +1,10 @@
 import io
+import os
 import struct
+import sys
 import tracemalloc
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -9,14 +12,17 @@ import pytest
 from depfloor import report
 from depfloor.api import ArchiveError, State
 from depfloor.index import PackageIndexError
+from depfloor.java import pom as pom_module
 from depfloor.java import registry as registry_module
 from depfloor.java.check import check
 from depfloor.java.classfile import read_class
+from depfloor.java.gradle import Gradle
+from depfloor.java.gradle import _plain as PLAIN
 from depfloor.java.package import JavaPackage
 from depfloor.java.pom import Coordinates, PomReader, parse_xml
 from depfloor.java.project import load_project
 from depfloor.java.registry import MavenRegistry
-from depfloor.java.usage import find, tokenize
+from depfloor.java.usage import find, read_file, tokenize
 from depfloor.java.version import MavenVersion, upgrades
 from depfloor.metadata import ProjectError
 from depfloor.pinned import Name
@@ -840,3 +846,252 @@ def test_a_source_directory_with_a_variable(tmp_path, maven):
     (tmp_path / "code").mkdir()
     (tmp_path / "code" / "A.java").write_text("class A {}")
     assert [p.name for p in load_project(tmp_path, maven[0]).sources] == ["A.java"]
+
+
+# -- somebody else's files -----------------------------------------------------
+
+
+@contextmanager
+def at_most(megabytes):
+    tracemalloc.start()
+    try:
+        yield
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < megabytes * 2**20
+
+
+def damaged_class(tail, *texts):
+    """A class called ``texts[0]``, then other text, and then whatever is in ``tail``."""
+    pool = b"".join(b"\1" + struct.pack(">H", len(t)) + t for t in texts) + b"\7\0\1"
+    head = struct.pack(">IHHH", 0xCAFEBABE, 0, 52, len(texts) + 2)
+    this = struct.pack(">HHH", PUBLIC, len(texts) + 1, 0)
+    return head + pool + this + tail
+
+
+def nested(length, classes, times=1):
+    rows = (struct.pack(">HIH", 2, length, classes) + bytes(length - 2)) * times
+    return damaged_class(struct.pack(">HHHH", 0, 0, 0, times) + rows, b"a/A", b"InnerClasses")
+
+
+def test_nested_classes_that_overlap():
+    assert read_class(nested(10, 1)).name == "a/A"
+    for data in (nested(2, 1) + bytes(8), nested(10, 0), nested(10, 1, 2)):
+        with pytest.raises(ValueError, match="damaged"):
+            read_class(data)
+
+
+def test_a_long_name_that_is_used_often():
+    interfaces = struct.pack(">H", 5000) + b"\0\2" * 5000
+    data = damaged_class(interfaces + bytes(6), b"x" * 65_000)
+    with at_most(2):
+        assert len(read_class(data).interfaces) == 1
+
+
+def test_a_class_with_too_much_above_it():
+    faces = [f"a/I{i}" for i in range(300)]
+    assert package(compiled("a/A", interfaces=faces)).state(Name("a.A", "x")) is State.UNKNOWN
+    names = ["a"]
+    for part in "bcdef":
+        names = [f"{name}{sign}{part}" for name in names for sign in "$/"]
+    files = {f"{name}.class": compiled(name) for name in names}
+    assert JavaPackage(files).state(Name("a.b.c.d.e.f")) is State.UNKNOWN
+    assert JavaPackage(dict(list(files.items())[:9])).state(Name("a.b.c.d.e.f")) is State.EXISTS
+
+
+def test_the_size_of_a_package():
+    data = compiled("a/A")
+    assert len(data) < package(data).size < len(data) + 1000
+
+
+@pytest.mark.parametrize("limit", ["MAX_MEMORY", "MAX_WORK"])
+def test_boms_that_are_too_much_together(monkeypatch, limit):
+    # Each one imports all that come after it.
+    count = []
+
+    def fetch(wanted):
+        count.append(wanted.artifact)
+        after = range(int(wanted.artifact) + 1, 12)
+        body = manage(*(needs(str(i), "1", BOM) for i in after), needs(f"x{wanted.artifact}", "1"))
+        return pom(wanted.artifact, body)
+
+    evaluated = []
+    real = PomReader._effective
+    monkeypatch.setattr(
+        PomReader, "_effective", lambda self, *a: (evaluated.append(1), real(self, *a))[1]
+    )
+    monkeypatch.setattr(pom_module, limit, 12_000 if limit == "MAX_MEMORY" else 15)
+    reader = PomReader(fetch)
+    for _ in range(3):
+        with pytest.raises(ValueError):
+            reader.remote(Coordinates("g", "0", "1"))
+        with pytest.raises(ValueError, match="too many"):
+            reader.remote(Coordinates("g", "other", "1"))
+    assert len(evaluated) <= 12 and len(count) <= 12
+
+
+def test_xml_with_too_many_elements():
+    with at_most(40), pytest.raises(ValueError, match="too long"):
+        parse_xml(b"<a>" + b"<b/>" * 400_000 + b"</a>")
+    with at_most(5):
+        assert parse_xml(b"<a>" + b"&#97;" * 100_000 + b"</a>").text == "a" * 100_000
+
+
+def test_archives_with_too_many_files(maven, monkeypatch):
+    registry, files, _ = maven
+    monkeypatch.setattr("depfloor.api.MAX_FILES", 10)
+    many = io.BytesIO()
+    with zipfile.ZipFile(many, "w") as archive:
+        for i in range(50):
+            archive.writestr(f"a/A{i}.txt", b"")
+    files["g/app/1/app-1.pom"] = pom("app", "<packaging>aar</packaging>")
+    opened = []
+    real = zipfile.ZipFile
+    monkeypatch.setattr(zipfile, "ZipFile", lambda *a: (opened.append(1), real(*a))[1])
+    for name, data, count in (("jar", many.getvalue(), 0), ("aar", many.getvalue(), 0)):
+        files[f"g/app/1/app-1.{name}"] = data
+        registry.cache = registry.cache / name
+        with pytest.raises(PackageIndexError, match="too many"):
+            registry.package("g:app", MavenVersion.parse("1"))
+        assert registry._jar(Coordinates("g", "app", "1")) is None
+        assert len(opened) == count
+        registry._jars.clear()
+        del files[f"g/app/1/app-1.{name}"]
+
+
+def test_other_packages_are_not_unpacked(maven, monkeypatch):
+    registry, _, _ = maven
+    monkeypatch.setattr(zipfile.ZipFile, "open", None)
+    assert registry._jar(Coordinates("g", "more", "1")) == {"lib.Moved"}
+    monkeypatch.setattr(registry_module, "MAX_NAMES", 2)
+    assert registry._jar(Coordinates("g", "lib", "1.0")) is None
+
+
+def test_each_registry_has_its_own_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry_module, "get", lambda url, *a: (url.encode(), {}, url))
+    wanted = Coordinates("g", "a", "1")
+    for url in ("https://one.example/", "https://two.example/") * 2:
+        data = MavenRegistry(url, tmp_path)._fetch(wanted, "pom", 1000)
+        assert data == f"{url}g/a/1/a-1.pom".encode()
+
+
+def test_a_catalog_is_prepared_once(tmp_path, monkeypatch):
+    (tmp_path / "gradle").mkdir()
+    lines = ["[versions]", "v = '1'", "[libraries]"]
+    lines += [f"l-{i} = {{ module = 'g:a{i}', version.ref = 'v' }}" for i in range(500)]
+    lines += ["[bundles]", f"all = [{', '.join(f'"l-{i}"' for i in range(500))}]"]
+    (tmp_path / "gradle" / "libs.versions.toml").write_text("\n".join(lines))
+    uses = [f"api libs.l.{i}" for i in range(500)] + ["api libs.bundles.all"] * 500
+    (tmp_path / "build.gradle").write_text("\n".join(uses))
+    count = []
+    real = Gradle._library
+    monkeypatch.setattr(Gradle, "_library", lambda self, e: (count.append(1), real(self, e))[1])
+    monkeypatch.setattr("depfloor.java.gradle._plain", lambda n: (count.append(1), PLAIN(n))[1])
+    assert len(Gradle(tmp_path).dependencies) == 500
+    assert len(count) < 5000
+
+
+@pytest.mark.parametrize(
+    ("build", "catalog"),
+    [
+        ("def v = 'LONG'\n" + 'api "g:a:$v"\n' * 2000, ""),
+        ("def v = '[LONG'\n" + "api group: 'g', name: 'a', version: v\n" * 2000, ""),
+        (
+            "api libs.x\n" * 2000,
+            "[versions]\nv = [LIST]\n[libraries]\nx = {module='g:a',version.ref='v'}",
+        ),
+        ("api libs.x\n" * 2000, "[libraries]\nx = {module='g:a', version='LONG'}"),
+    ],
+)
+def test_long_versions_in_gradle(tmp_path, maven, build, catalog):
+    (tmp_path / "gradle").mkdir()
+    long = {"LONG": "1" * 50_000, "LIST": "1," * 25_000}
+    for key, value in long.items():
+        build, catalog = build.replace(key, value), catalog.replace(key, value)
+    (tmp_path / "gradle" / "libs.versions.toml").write_text(catalog)
+    (tmp_path / "build.gradle").write_text(build)
+    with at_most(30):
+        project = load_project(tmp_path, maven[0])
+    assert [name for name, _ in project.skipped] == ["g:a"]
+
+
+def test_long_names_and_files(tmp_path, monkeypatch):
+    code = f"import a.{'b' * 100_000}.A; import a.B; class X {{ {'A.x.y; ' * 500} B.z; }}"
+    with at_most(5):
+        assert {str(n) for n, _ in find(tokenize(code))} == {"a.B", "a.B.z"}
+    monkeypatch.setattr("depfloor.java.usage.MAX_TOKENS", 1000)
+    (tmp_path / "A.java").write_text(";" * 1001)
+    with pytest.raises(OSError, match="too large"):
+        read_file(tmp_path / "A.java")
+
+
+def link(path, target):
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        if sys.platform != "win32" or not target.is_dir():
+            pytest.skip("this account may not create links")
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(path))
+
+
+def test_sources_outside_of_the_project(tmp_path, maven):
+    root, outside = tmp_path / "app", tmp_path / "outside"
+    write(root, "class A {}")
+    outside.mkdir()
+    (outside / "B.java").write_text("class B {}")
+    for path in ("..", "../outside", str(outside), "src/../.."):
+        body = f"<properties><depfloor.source>{path}</depfloor.source></properties>"
+        (root / "pom.xml").write_bytes(pom("me", body))
+        with pytest.raises(ProjectError, match="outside of the project"):
+            load_project(root, maven[0])
+        body = f"<build><sourceDirectory>{path}</sourceDirectory></build>"
+        (root / "pom.xml").write_bytes(pom("me", body))
+        assert [p.name for p in load_project(root, maven[0]).sources] == ["A.java"]
+
+
+def test_linked_directories(tmp_path, maven):
+    root, outside = tmp_path / "app", tmp_path / "outside"
+    write(root, "class A {}")
+    outside.mkdir()
+    (outside / "B.java").write_text("class B {}")
+    link(root / "src" / "main" / "java" / "deep", outside)
+    (root / "src" / "other").mkdir()
+    link(root / "src" / "other" / "java", outside)
+    (root / "pom.xml").write_bytes(pom("me"))
+    assert [p.name for p in load_project(root, maven[0]).sources] == ["A.java"]
+    body = "<properties><depfloor.source>src/other/java</depfloor.source></properties>"
+    (root / "pom.xml").write_bytes(pom("me", body))
+    with pytest.raises(ProjectError, match="outside of the project"):
+        load_project(root, maven[0])
+
+
+def test_linked_files(tmp_path, maven):
+    root, outside = tmp_path / "app", tmp_path / "secret"
+    write(root, "class A {}")
+    outside.write_bytes(pom("me"))
+    link(root / "src" / "main" / "java" / "B.java", outside)
+    (root / "build.gradle").write_text("")
+    assert [p.name for p in load_project(root, maven[0]).sources] == ["A.java"]
+    for name in ("build.gradle", "pom.xml"):
+        (root / name).unlink(missing_ok=True)
+        link(root / name, outside)
+        with pytest.raises(ProjectError, match="outside of the project"):
+            load_project(root, maven[0])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a file that never ends")
+def test_files_that_never_end(tmp_path, maven):
+    write(tmp_path, "class A {}")
+    os.mkfifo(tmp_path / "src" / "main" / "java" / "B.java")
+    with pytest.raises(OSError, match="regular"):
+        read_file(tmp_path / "src" / "main" / "java" / "B.java")
+    (tmp_path / "app").mkdir()
+    os.mkfifo(tmp_path / "x.xml")
+    parent = "<parent><groupId>g</groupId><artifactId>p</artifactId><version>1</version>"
+    parent += "<relativePath>../x.xml</relativePath></parent>"
+    (tmp_path / "app" / "pom.xml").write_bytes(pom("me", parent))
+    with pytest.raises(ProjectError):
+        load_project(tmp_path / "app", maven[0])

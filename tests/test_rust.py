@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import tarfile
+import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -11,12 +13,14 @@ import pytest
 from depfloor import index
 from depfloor.api import State
 from depfloor.cli import main
+from depfloor.javascript.registry import Budget
 from depfloor.javascript.semver import SemVer
 from depfloor.rust import registry as registry_module
 from depfloor.rust.crate import Crate, RustSymbol
+from depfloor.rust.project import load_project
 from depfloor.rust.registry import CrateRegistry, parse_requirement
-from depfloor.rust.tokens import tokenize, use_tree
-from depfloor.rust.usage import find_usages
+from depfloor.rust.tokens import TooComplexError, tokenize, use_tree
+from depfloor.rust.usage import find_usages, trait_functions
 
 
 def make_crate(source: str | dict[str, str], manifest: str = "", **others: Crate) -> Crate:
@@ -397,3 +401,124 @@ def test_changed_download_is_refused(crates: Path, monkeypatch: pytest.MonkeyPat
 def test_invalid_names_are_refused(name: str) -> None:
     with pytest.raises(index.PackageIndexError, match="invalid"):
         CrateRegistry().releases(name)
+
+
+@pytest.mark.parametrize("word", ["unsafe ", "extern ", "a::", '"" ', "#[cfg(x)] "])
+def test_hostile_crates_are_read_quickly(word: str) -> None:
+    start = time.monotonic()
+    make_crate(word * 60_000)
+    assert time.monotonic() - start < 15  # It took minutes.
+
+
+def test_what_follows_a_skipped_word_is_read() -> None:
+    crate = make_crate(
+        'unsafe extern crate other; a::b pub fn f() {} unsafe extern "C" fn g() {}',
+        '[dependencies]\nother = "1"',
+    )
+    assert state(crate, "f") is State.EXISTS
+    assert crate.root.items["other"] and crate.root.items["g"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["#[cfg(x)] " * 40_000 + "a::b;" * 40_000, "trait " * 100_000, "trait A {" * 40_000],
+    ids=["conditions", "traits", "nested"],
+)
+def test_hostile_files_are_read_quickly(tmp_path: Path, code: str) -> None:
+    path = tmp_path / "a.rs"
+    path.write_text(code)
+    start = time.monotonic()
+    find_usages(path, {"a"})
+    trait_functions(path)
+    assert time.monotonic() - start < 15
+
+
+def test_long_paths_are_not_multiplied(tmp_path: Path) -> None:
+    code = "use " + "a::" * 4_000 + "{" + "b," * 4_000 + "};"
+    path = tmp_path / "a.rs"
+    path.write_text(code + "use " * 4_000)
+    tracemalloc.start()
+    try:
+        with pytest.raises(TooComplexError):
+            find_usages(path, {"a"})
+        assert state(make_crate(f"pub fn f() {{}} {code}"), "f") is State.EXISTS
+        assert state(make_crate(f"pub fn f() {{}} {code}"), "g") is State.UNKNOWN
+        assert tracemalloc.get_traced_memory()[1] < 30_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_nested_macros_are_not_multiplied() -> None:
+    names = " ".join(f"a{i}" for i in range(5_000))
+    source = "pub fn f() {} " + "m! {" * 100 + names + "}" * 100
+    tracemalloc.start()
+    try:
+        crate = make_crate(source)
+        assert tracemalloc.get_traced_memory()[1] < 25_000_000
+    finally:
+        tracemalloc.stop()
+    assert (state(crate, "f"), state(crate, "g")) == (State.EXISTS, State.UNKNOWN)
+
+
+@pytest.mark.parametrize("code", ["fn f() { a::", "mod ::", "use a::", "trait", "#[cfg", "a::b"])
+def test_files_that_end_early(tmp_path: Path, code: str) -> None:
+    path = tmp_path / "a.rs"
+    path.write_text(code)
+    find_usages(path, {"a"})
+    trait_functions(path)
+    make_crate(code)
+
+
+def test_index_lines_without_a_name_are_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    line = {"vers": "1.0.0", "cksum": "0" * 64}
+    lines = [line, {**line, "name": "other"}, {**line, "name": 1}, {**line, "name": "A-B"}]
+    body = "\n".join(map(json.dumps, lines)).encode()
+
+    def get(url: str, limit: int) -> tuple[bytes, None, str]:
+        return b'{"dl": "https://x.example"}' if url.endswith("config.json") else body, None, url
+
+    monkeypatch.setattr(registry_module, "get", get)
+    assert len(CrateRegistry().releases("a_b")) == 1
+
+
+def test_crates_that_pass_on_others_cannot_ask_for_any_number(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked = []
+
+    def get(url: str, limit: int) -> tuple[bytes, None, str]:
+        asked.append(url)
+        raise registry_module.PackageIndexError("not there")
+
+    monkeypatch.setattr(registry_module, "get", get)
+    registry = CrateRegistry(cache=tmp_path)
+    registry.budget = Budget(packages=20)
+    names = [f"other{i}" for i in range(100)]
+    manifest = "[package]\nedition = '2021'\n[dependencies]\n"
+    files = {
+        "Cargo.toml": (manifest + "".join(f"{n} = '1'\n" for n in names)).encode(),
+        "src/lib.rs": "".join(f"pub use {n}::*;" for n in names).encode(),
+    }
+    assert state(Crate(files, registry.resolve), "z") is State.UNKNOWN
+    assert len(asked) == 20
+
+
+def test_sources_outside_of_the_project_are_refused(
+    crates: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest = (crates / "Cargo.toml").read_text(encoding="utf-8")
+    settings = "\n[package.metadata.depfloor]\nsource = ['..']\n"
+    (crates / "Cargo.toml").write_text(manifest + settings, encoding="utf-8")
+    assert main([str(crates)]) == 2
+    assert "outside of the project" in capsys.readouterr().err
+
+
+def test_links_out_of_the_project_are_not_read(crates: Path, monkeypatch) -> None:
+    link = crates / "src/checks.rs"
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path == link)
+    monkeypatch.setattr(
+        Path, "resolve", lambda path, strict=False: Path("/secret") if path == link else path
+    )
+    found = load_project(crates)
+    assert found.sources == [crates / "src/main.rs"]
+    assert found.skipped == [("src/checks.rs", "is a link to a file outside of the project")]

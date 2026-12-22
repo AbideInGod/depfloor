@@ -10,8 +10,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .api import AENTER, CALL, ENTER, Symbol, dotted, is_type_checking, names_in
+from .api import AENTER, CALL, ENTER, Symbol, count_tokens, dotted, is_type_checking, names_in
+from .files import read_source
 
+MAX_TOKENS = 1_000_000  # Parsing takes up to about 1 kB of memory for each.
 IGNORE_COMMENT = re.compile(r"#\s*depfloor:\s*ignore\b")
 # Conditions that suggest the author already handles several versions.
 GUARD = re.compile(
@@ -68,6 +70,8 @@ class Scope:
 
 
 def _parse(source: bytes, path: Path) -> ast.Module:
+    if count_tokens(source) > MAX_TOKENS:
+        raise ValueError("the file is too large")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return ast.parse(source, str(path))
@@ -78,7 +82,7 @@ def find_flags(path: Path) -> set[str]:
 
     Raises ``SyntaxError`` or ``ValueError`` if the file cannot be parsed.
     """
-    return _flags(_parse(path.read_bytes(), path))
+    return _flags(_parse(read_source(path), path))
 
 
 def _flags(tree: ast.Module) -> set[str]:
@@ -139,7 +143,7 @@ def find_usages(path: Path, flags: Set[str] = frozenset()) -> list[Usage]:
 
     Raises ``SyntaxError`` or ``ValueError`` if the file cannot be parsed.
     """
-    source = path.read_bytes()
+    source = read_source(path)
     finder = _Finder(path, _parse(source, path), flags)
     lines = re.split(r"\r\n|\r|\n", source.decode("utf-8", "replace"))
     ignored = {number for number, line in enumerate(lines, 1) if IGNORE_COMMENT.search(line)}

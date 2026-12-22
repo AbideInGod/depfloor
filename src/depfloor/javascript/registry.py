@@ -30,13 +30,26 @@ DEFAULT_REGISTRY = "https://registry.npmjs.org/"
 HEADERS = {"Accept": "application/vnd.npm.install-v1+json", "Accept-Encoding": "gzip"}
 NAME = re.compile(r"(@[A-Za-z0-9~_.-]+/)?[A-Za-z0-9~_.-]+")
 MAX_TOTAL_SOURCE = 200 * 1024 * 1024
+STRONG = {"sha512": 128, "sha384": 96, "sha256": 64}  # how long they are; the best comes first
+
+
+class Budget:
+    """How many packages to get that only other packages name, and how large they can be."""
+
+    def __init__(self, packages: int = 1_000, size: int = 1024 * 1024 * 1024) -> None:
+        self.packages = packages
+        self.size = size
+
+    def allows_another(self) -> bool:
+        self.packages -= 1
+        return self.packages >= 0 and self.size > 0
 
 
 @dataclass(frozen=True)
 class Tarball:
     url: str
     algorithm: str
-    digest: str  # hexadecimal
+    digest: str  # hexadecimal, or empty if it cannot be used
 
 
 class Registry:
@@ -44,6 +57,7 @@ class Registry:
         self.url = url.rstrip("/") + "/"
         self.cache = cache or cache_dir()
         self._resolved: dict[tuple[str, str], JsPackage | None] = {}
+        self.budget = Budget()
 
     def releases(self, name: str) -> tuple[dict[SemVer, Tarball], SemVer | None]:
         """All releases, and the one that npm prefers to install."""
@@ -77,17 +91,23 @@ class Registry:
         key = name, declared
         if key not in self._resolved:
             self._resolved[key] = None
+            if not self.budget.allows_another():
+                return None
             try:
                 releases, latest = self.releases(name)
                 allowed = Range.parse(declared).filter(releases)
                 if allowed:
                     newest = latest if latest in allowed else allowed[-1]
-                    self._resolved[key] = self.package(releases[newest])
+                    package = self.package(releases[newest])
+                    self.budget.size -= package.size
+                    self._resolved[key] = package
             except (PackageIndexError, ArchiveError, ValueError):
                 pass
         return self._resolved[key]
 
     def fetch(self, tarball: Tarball) -> bytes:
+        if not tarball.digest:
+            raise PackageIndexError(f"no usable checksum for {tarball.url}")
         path = self.cache / "npm" / tarball.digest
         try:
             data = path.read_bytes()
@@ -105,15 +125,17 @@ class Registry:
 def _tarball(dist: dict[str, Any], base: str) -> Tarball:
     url = urljoin(base, dist["tarball"])
     check_url(url, base)
-    for item in str(dist.get("integrity") or "").split():
-        algorithm, _, value = item.partition("-")
-        if algorithm == "sha512":
+    if integrity := dist.get("integrity"):
+        found = dict(item.partition("-")[::2] for item in str(integrity).split())
+        algorithm = next((a for a in STRONG if a in found), "")
+        if algorithm or "sha1" not in found:
+            # The part after "?" is for options, which do not exist yet.
             try:
-                digest = base64.b64decode(value, validate=True).hex()
-            except binascii.Error as exc:
-                raise ValueError("invalid integrity") from exc
-            if len(digest) == 128:
-                return Tarball(url, "sha512", digest)
+                digest = base64.b64decode(found[algorithm].partition("?")[0], validate=True).hex()
+            except (KeyError, binascii.Error):
+                digest = ""
+            # A release is not left out because of this, but cannot be downloaded.
+            return Tarball(url, algorithm, digest if len(digest) == STRONG.get(algorithm) else "")
     # Releases from before 2017 may only have this one.
     digest = dist["shasum"].lower()
     if not re.fullmatch(r"[0-9a-f]{40}", digest):

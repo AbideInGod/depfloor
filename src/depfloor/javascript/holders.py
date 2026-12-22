@@ -8,6 +8,7 @@ known to be harmless, such as reading a member.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 
 from .tokens import Tokens, closing
 
@@ -74,9 +75,14 @@ def _is_target(tokens: Tokens, end: int) -> bool:
 
 def only_read(tokens: Tokens, name: str, is_default: bool = False) -> bool:
     """Whether nothing in the file can change what the variable holds."""
-    for index, token in enumerate(tokens):
-        if token.kind != "name" or token.text != name:
-            continue
+    key = name, is_default
+    if key not in tokens.only_read:
+        tokens.only_read[key] = _only_read(tokens, name, is_default)
+    return tokens.only_read[key]
+
+
+def _only_read(tokens: Tokens, name: str, is_default: bool) -> bool:
+    for index in tokens.names.get(name, ()):
         before, after = text_at(tokens, index - 1), text_at(tokens, index + 1)
         if before in (".", "?."):
             continue
@@ -95,11 +101,10 @@ def changes(tokens: Tokens, index: int, is_default: bool) -> bool:
     """Whether the module whose name is the string at ``index`` may be changed here."""
     before = text_at(tokens, index - 1)
     if before in ("from", "import"):
-        start = index - 1
-        while start > 0 and text_at(tokens, start) not in ("import", "export"):
-            start -= 1
-            if index - start > 2000:
-                return True
+        statement = bisect_left(tokens.statements, index) - 1
+        start = tokens.statements[statement] if statement >= 0 else 0
+        if index - start > 2000:
+            return True
         if text_at(tokens, start) == "export":
             return False
         names = [text_at(tokens, start + 1)]
@@ -188,8 +193,8 @@ def changes_unnamed(tokens: Tokens) -> bool:
 
 def uses_this(tokens: Tokens) -> bool:
     """Whether code outside of functions uses ``this``, which is the same as ``exports``."""
-    functions: list[bool] = []
-    classes: list[bool] = []
+    opened: list[tuple[bool, bool]] = []  # whether each brace is of a function, or of a class
+    functions = classes = 0  # how many of them
     # Variables that hold `this`, as in `var self = this`.
     held = {"this"} | {
         text_at(tokens, i - 2)
@@ -198,14 +203,17 @@ def uses_this(tokens: Tokens) -> bool:
     }
     for index, token in enumerate(tokens):
         if token.kind == "sign" and token.text == "{":
-            functions.append(_opens_function(tokens, index))
-            classes.append(_opens_class(tokens, index) or _makes_objects(tokens, index))
-        elif token.kind == "sign" and token.text == "}" and functions:
-            functions.pop()
-            classes.pop()
-        elif token.kind == "name" and token.text in held and any(functions):
+            is_class = _opens_class(tokens, index) or _makes_objects(tokens, index)
+            opened.append((_opens_function(tokens, index), is_class))
+            functions += opened[-1][0]
+            classes += opened[-1][1]
+        elif token.kind == "sign" and token.text == "}" and opened:
+            is_function, is_class = opened.pop()
+            functions -= is_function
+            classes -= is_class
+        elif token.kind == "name" and token.text in held and functions:
             # In lib.f(), `this` is lib. Names that are written out are looked for elsewhere.
-            if text_at(tokens, index - 1) in (".", "?.") or any(classes):
+            if text_at(tokens, index - 1) in (".", "?.") or classes:
                 continue
             after = text_at(tokens, index + 1)
             if after == "[" and text_at(tokens, closing(tokens, index + 1) + 1) in ASSIGNS:
@@ -214,7 +222,7 @@ def uses_this(tokens: Tokens) -> bool:
             is_plain = before == "(" and called in ("call", "apply", "bind", "if", "return")
             if before in ("(", ",") and after in (",", ")") and not is_plain:
                 return True  # Object.assign(this, ...)
-        elif token.kind == "name" and token.text == "this" and not any(functions):
+        elif token.kind == "name" and token.text == "this" and not functions:
             before, after = text_at(tokens, index - 1), text_at(tokens, index + 1)
             helper = after == "&&" or (before == "&&" and after in (".", "?."))
             # (function (global, factory) { ... })(this, function (exports) { ... })

@@ -7,17 +7,22 @@ import io
 import json
 import tarfile
 import time
+import tracemalloc
 
 import pytest
 
 from depfloor import cli
 from depfloor.api import State
 from depfloor.index import PackageIndexError
+from depfloor.javascript import package as package_module
 from depfloor.javascript import registry as registry_module
+from depfloor.javascript.check import NpmReleases
 from depfloor.javascript.package import JsPackage, JsSymbol
-from depfloor.javascript.registry import Registry, Tarball, read_package
+from depfloor.javascript.project import JsDependency, is_inside, load_project
+from depfloor.javascript.registry import Budget, Registry, Tarball, read_package
 from depfloor.javascript.semver import Range, SemVer
-from depfloor.javascript.tokens import tokenize
+from depfloor.javascript.tokens import TokenCache, tokenize
+from depfloor.javascript.usage import find_usages
 
 # -- versions ----------------------------------------------------------------
 
@@ -704,3 +709,176 @@ def test_new_options_are_found(project, monkeypatch, capsys):
     }
     monkeypatch.setattr(cli, "Registry", lambda url: FakeRegistry({"lib": releases}))
     assert found(root, capsys) == ["lib.f({ b }) 1.1.0"]
+
+
+# -- hostile input -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "'" + "\\\n\\'" * 40_000,
+        "import {" + "get " * 200_000 + "} from 'lib'",
+        "if (version) {}" + " else if (version) {}" * 30_000,
+        "try {} catch {} import 'lib';" * 30_000,
+        "} = require('lib');" * 50_000,
+        "import * this " * 40_000,
+    ],
+    ids=["quotes", "modifiers", "versions", "try", "braces", "import"],
+)
+def test_reading_a_hostile_file_is_fast(tmp_path, code):
+    path = tmp_path / "a.js"
+    path.write_text(code, encoding="utf-8")
+    start = time.monotonic()
+    find_usages(path)
+    assert time.monotonic() - start < 15  # It took minutes.
+
+
+def test_branches_about_versions_are_guards(tmp_path):
+    path = tmp_path / "a.js"
+    path.write_text(
+        "import * as lib from 'lib';\n"
+        "if (a) { lib.a(); } else if (version > 1) { lib.b(); } else { lib.c(); }\nlib.d();\n"
+    )
+    guarded = {u.symbol.name: u.guarded for u in find_usages(path) if u.symbol.name}
+    assert guarded == {"a": False, "b": True, "c": True, "d": False}
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"b.js": "".join(f"v{i} = require('./index');" for i in range(30_000))},
+        {"b.js": "'./d';" * 3_000, "d/package.json": '{"a": [' + "1," * 200_000 + "1]}"},
+        {"index.js": "exports.a = 1;" + "{" * 20_000 + "this.a;" * 20_000 + "}" * 20_000},
+        {"index.js": "exports.a = 1;" + "factory(exports);" * 20_000},
+    ],
+    ids=["variables", "manifests", "this", "factory"],
+)
+def test_asking_a_hostile_package_is_fast(files):
+    found = package({"index.js": "exports.a = 1;", **files})
+    start = time.monotonic()
+    assert states(found, "a") == "e"
+    states(found, "z")
+    assert time.monotonic() - start < 15
+
+
+def test_many_versions_are_compared_quickly():
+    class Many:
+        def releases(self, name):
+            versions = [SemVer((1, 0, i)) for i in range(40_000)]
+            return dict.fromkeys(versions), versions[-2]
+
+    start = time.monotonic()
+    releases = NpmReleases(JsDependency("lib", [Range.parse("^1.0.0")]), Many())
+    assert len(releases.versions) == 39_999
+    assert time.monotonic() - start < 15
+
+
+def test_ranges_with_too_many_conditions():
+    assert Range.parse(" || ".join(["1.0.0"] * 100))
+    for separator in ("||", " "):
+        with pytest.raises(ValueError, match="too many"):
+            Range.parse(separator.join(["1.0.0"] * 300))
+
+
+def test_long_targets_are_not_multiplied():
+    found = package({"a.js": ""}, exports={"./*": "*" * 1_000_000})
+    tracemalloc.start()
+    try:
+        assert states(found, "z", specifier="lib/" + "a" * 1_000) == "u"
+        assert tracemalloc.get_traced_memory()[1] < 10_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_packages_that_pass_on_others_cannot_ask_for_any_number(monkeypatch, tmp_path):
+    bodies, downloads = {}, []
+
+    def fake_get(url, limit, headers=None):
+        name = url.rsplit("/", 1)[1]
+        if name.endswith(".tgz"):
+            downloads.append(name)
+            return bodies[name], {}, url
+        others = [f"{name}-{i}" for i in range(9)]
+        manifest = {"name": name, "dependencies": dict.fromkeys(others, "1.0.0")}
+        code = "".join(f"export * from '{other}';" for other in others)
+        data = tarball({"p/package.json": json.dumps(manifest), "p/index.js": code})
+        bodies[f"{name}.tgz"] = data
+        dist = {"tarball": f"/{name}.tgz", "shasum": hashlib.sha1(data).hexdigest()}
+        return json.dumps({"versions": {"1.0.0": {"dist": dist}}}).encode(), {}, url
+
+    monkeypatch.setattr(registry_module, "get", fake_get)
+    registry = Registry(cache=tmp_path)
+    registry.budget = Budget(packages=30)
+    releases, _ = registry.releases("lib")
+    found = registry.package(releases[SemVer((1, 0, 0))])
+    assert states(found, "z") == "u"
+    assert len(downloads) == 31
+
+
+def test_files_that_were_not_read_are_unknown(monkeypatch):
+    monkeypatch.setattr(package_module, "MAX_READ", 10)
+    found = package({"index.mjs": "export const a = 1;"}, main="index.mjs")
+    assert states(found, "a", "default", "other") == "uum"
+
+
+def test_only_some_tokens_are_kept(monkeypatch):
+    cache = TokenCache(10)
+    monkeypatch.setattr(package_module, "TOKENS", cache)
+    files = {f"{i}.js": f"var a{i} = require('./index');" for i in range(5)}
+    found = package({"index.js": "exports.a = 1;", **files})
+    assert states(found, "a", "z") == "em"
+    assert len(cache.files) == 1 and cache.size == sum(map(len, cache.files.values()))
+
+
+def test_a_large_file_is_not_read(project, capsys):
+    root = project("import { g } from 'lib';" + " " * 5 * 2**20)
+    assert cli.main([str(root)]) == 2
+    assert "larger than 4 MB" in capsys.readouterr().out
+
+
+def test_links_out_of_the_project_are_not_read(tmp_path):
+    root = tmp_path / "app"
+    root.mkdir()
+    (tmp_path / "secret.js").write_text("import 'lib';")
+    (root / "a.js").write_text("import 'lib';")
+    (root / "package.json").write_text("{}")
+    try:
+        (root / "b.js").symlink_to(tmp_path / "secret.js")
+        (root / "c.js").symlink_to(root / "a.js")
+    except OSError:
+        pytest.skip("links are not allowed here")
+    found = load_project(root)
+    assert found.sources == [root / "a.js", root / "c.js"]
+    assert found.skipped == [("b.js", "is a link to a file outside of the project")]
+
+
+def test_sources_outside_of_the_project_are_refused(tmp_path, capsys):
+    (tmp_path / "app").mkdir()
+    manifest = {"depfloor": {"source": [".."]}}
+    (tmp_path / "app/package.json").write_text(json.dumps(manifest))
+    assert is_inside(tmp_path / "app/x", tmp_path / "app")
+    assert cli.main([str(tmp_path / "app")]) == 2
+    assert "outside of the project" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("integrity", "algorithm"),
+    [
+        ("sha256-" + "A" * 43 + "=", "sha256"),
+        ("sha1-x sha384-" + "A" * 64, "sha384"),
+        ("sha256-x sha512-" + "A" * 86 + "==?x", "sha512"),
+        ("sha1-AAAA", "sha1"),
+        ("", "sha1"),
+        ("sha512-AAAA", ""),
+        ("md5-AAAA", ""),
+    ],
+)
+def test_the_best_checksum_counts(integrity, algorithm, tmp_path):
+    item = {"tarball": "/x.tgz", "shasum": "a" * 40, "integrity": integrity}
+    found = registry_module._tarball(item, "https://r.example/x")
+    if algorithm:
+        assert found.algorithm == algorithm and found.digest
+        return
+    with pytest.raises(PackageIndexError, match="no usable checksum"):
+        Registry(cache=tmp_path).fetch(found)

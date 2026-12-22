@@ -11,12 +11,16 @@ from pathlib import Path
 
 from .api import Symbol
 from .check import Finding, Result
+from .files import line_and_column, line_starts, read_source
 from .metadata import ProjectError
 from .usage import Usage
 
-HAI = re.compile(r"^\s*HAI[ \t]+(\d+)\.(\d+)\b", re.MULTILINE)
+MAX_FILE = 1024 * 1024
+HAI = re.compile(r"^[^\S\n]*HAI[ \t]+(\d+)\.(\d+)\b", re.MULTILINE)
 COMMENT_OR_STRING = re.compile(
-    r'(?P<string>"(?::.|[^":])*")|(?:^|(?<=,))[ \t]*OBTW\b.*?\bTLDR\b|\bBTW\b[^\n]*',
+    # Without the end of a string or comment, the rest of the file belongs to it.
+    r'(?P<string>"(?::.|[^":])*+")|"(?::.|[^":])*+:?\Z'
+    r"|(?:^|(?<=,))[ \t]*OBTW\b(?:.*?\bTLDR\b|.*)|\bBTW\b[^\n]*",
     re.DOTALL | re.MULTILINE,
 )
 IDENTIFIER = r"[A-Za-z]\w*"
@@ -62,7 +66,7 @@ def check(root: Path) -> Result:
     findings: dict[tuple[str, str], Finding] = {}
     for path in programs:
         try:
-            source = COMMENT_OR_STRING.sub(_blank, path.read_text(encoding="utf-8"))
+            source = COMMENT_OR_STRING.sub(_blank, read_source(path, MAX_FILE).decode("utf-8"))
         except (OSError, UnicodeDecodeError) as exc:
             result.unparsed.append((path, str(exc)))
             continue
@@ -74,11 +78,11 @@ def check(root: Path) -> Result:
         result.checked.append((f"{path.name} (HAI {declared})", declared, "1.3"))
         if (int(hai[1]), int(hai[2])) >= (1, 3):
             continue
+        starts = line_starts(source)
         for feature, pattern in NEW.items():
             for match in re.finditer(pattern, source, re.MULTILINE):
                 start = match.start() + len(match[0]) - len(match[0].lstrip())
-                line = source.count("\n", 0, start) + 1
-                column = start - (source.rfind("\n", 0, start) + 1) + 1
+                line, column = line_and_column(starts, start)
                 symbol = Symbol((feature,))
                 finding = findings.setdefault(
                     (declared, feature),

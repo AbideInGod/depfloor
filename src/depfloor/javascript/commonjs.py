@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from .holders import is_harmless, uses_this
 from .tokens import Tokens, closing, names_in_braces
@@ -234,7 +235,7 @@ class _Reader:
                     self.texts[end + 2],
                 ):
                     self.understood.add(index)
-        elif self._matches(index - 2, "factory", "(") and self._has_factory():
+        elif self._matches(index - 2, "factory", "(") and self._has_factory:
             self.understood.add(index)
         elif before == "," and self.texts[index + 1] == ")":
             # __exportStar(require("x"), exports)
@@ -296,6 +297,7 @@ class _Reader:
         last = closing(self.tokens, index) if self.texts[index] == "(" else index
         return self.texts[last + 1] == "=>"
 
+    @cached_property
     def _has_factory(self) -> bool:
         """Whether this is (function (global, factory) { ... })(this, function (exports) { ... })"""
         start = next((i for i, text in enumerate(self.texts) if text == "this"), 0)

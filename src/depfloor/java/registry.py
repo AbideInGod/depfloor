@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import re
 import zipfile
 import zlib
@@ -11,17 +10,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from ..api import ArchiveError, read_zip
+from ..api import ArchiveError, open_zip, read_zip
 from ..index import MAX_ARCHIVE, PackageIndexError, TooLargeError, cache_dir, get, store
 from ..pinned import PinnedDependency
-from .package import JavaPackage
+from .package import JavaPackage, in_sources
 from .pom import Coordinates, PomReader, Required, UnreachableError, parse_xml
 from .version import MavenVersion, upgrades
 
 DEFAULT_REGISTRY = "https://repo.maven.apache.org/maven2/"
 PART = re.compile(r"[\w-]+(?:\.[\w-]+)*(?:\+[\w.-]+)?")
 MAX_XML = 5 * 1024 * 1024
-MAX_CLASSES = 300 * 1024 * 1024
+MAX_CLASSES = 128 * 1024 * 1024  # unpacked, of one release; large ones have 60 MB
+MAX_NAMES = 2_000_000  # of classes in other packages, to keep in one run
 MAX_ELSEWHERE = 60  # packages to look for a class in
 MAX_LIBS = 100  # jar files in a package for Android
 NOT_NEEDED = {"test", "system", "import"}
@@ -36,7 +36,8 @@ class MavenRegistry:
         self.unclear: list[Coordinates] = []  # and what is not checked of that
         self.unreachable: dict[str, str] = {}  # why the version is not known
         self._current: dict[str, MavenVersion] = {}
-        self._jars: dict[Coordinates, JavaPackage | None] = {}
+        self._jars: dict[Coordinates, set[str] | None] = {}
+        self._names = 0
         self._needed: dict[Coordinates, list[Coordinates] | None] = {}
 
     def upgrades(self, dependency: PinnedDependency) -> list[MavenVersion]:
@@ -91,7 +92,7 @@ class MavenRegistry:
             others += [c for c in self._needed[direct] or () if _related(c, origin, name)]
         others = [c for c in others if replace(c, version="") != replace(origin, version="")]
         with ThreadPoolExecutor(max_workers=8) as pool:
-            return any(p is None or p.has(name) for p in pool.map(self._jar, dict.fromkeys(others)))
+            return any(p is None or name in p for p in pool.map(self._jar, dict.fromkeys(others)))
 
     def _all_needed(self, origin: Coordinates) -> list[Coordinates] | None:
         """All that a release needs, directly or not, or None if that is not clear."""
@@ -115,10 +116,13 @@ class MavenRegistry:
                     return None
         return list(found.values())
 
-    def _jar(self, wanted: Coordinates) -> JavaPackage | None:
+    def _jar(self, wanted: Coordinates) -> set[str] | None:
+        """The classes in another package, or None if that is not clear."""
         if wanted not in self._jars:
             try:
-                self._jars[wanted] = JavaPackage(dict.fromkeys(self._classes(wanted) or ()))
+                paths = _listed(self._archives(wanted))
+                self._names += len(paths)
+                self._jars[wanted] = None if self._names > MAX_NAMES else in_sources(paths)
             except (PackageIndexError, ArchiveError):
                 self._jars[wanted] = None
         return self._jars[wanted]
@@ -158,10 +162,23 @@ class MavenRegistry:
                 raise ValueError(str(exc)) from exc
             raise UnreachableError(str(exc)) from exc
 
-    def _classes(self, wanted: Coordinates) -> dict[str, bytes | None] | None:
-        """The class files, or None if this package only stands for others."""
+    def _classes(self, wanted: Coordinates) -> dict[str, bytes | None]:
+        """The class files. There are none if this package only stands for others."""
+        found: dict[str, bytes | None] = {}
         try:
-            data = self._fetch(wanted, "jar", MAX_ARCHIVE)
+            for jar in self._archives(wanted):
+                left = MAX_CLASSES - sum(len(c or b"") for c in found.values())
+                found = read_zip(jar, (".class",), left) | found
+        except ArchiveError as exc:
+            if "too " in str(exc):
+                raise TooLargeError(str(exc)) from exc
+            raise
+        return found
+
+    def _archives(self, wanted: Coordinates) -> list[bytes]:
+        """The jar files of a release."""
+        try:
+            return [self._fetch(wanted, "jar", MAX_ARCHIVE)]
         except PackageIndexError as exc:
             if not str(exc).startswith("HTTP 404") or wanted.classifier:
                 raise
@@ -169,27 +186,14 @@ class MavenRegistry:
                 pom = self.poms.remote(wanted)
             except ValueError:
                 raise exc from None
-            packaging = pom.packaging
             if moved := pom.node.find("distributionManagement", "relocation"):
                 name = moved.value("artifactId") or wanted.artifact
                 raise TooLargeError(f"newer releases are called {name}") from exc
-            if packaging == "pom":
-                return None
-            if packaging != "aar":
+            if pom.packaging == "pom":
+                return []
+            if pom.packaging != "aar":
                 raise
-            jars = _inside(self._fetch(wanted, "aar", MAX_ARCHIVE))
-        else:
-            jars = [data]
-        found: dict[str, bytes | None] = {}
-        try:
-            for jar in jars:
-                left = MAX_CLASSES - sum(len(c or b"") for c in found.values())
-                found = read_zip(jar, (".class",), left) | found
-            return found
-        except ArchiveError as exc:
-            if "too " in str(exc):
-                raise TooLargeError(str(exc)) from exc
-            raise
+        return _inside(self._fetch(wanted, "aar", MAX_ARCHIVE))
 
 
 def _related(other: Coordinates, origin: Coordinates, name: str) -> bool:
@@ -198,11 +202,23 @@ def _related(other: Coordinates, origin: Coordinates, name: str) -> bool:
     return start in (origin.group.split(".")[:2], name.split(".")[:2])
 
 
+def _listed(jars: list[bytes]) -> list[str]:
+    """The paths of the class files, without unpacking them."""
+    found = []
+    try:
+        for jar in jars:
+            with open_zip(jar) as archive:
+                found += [name for name in archive.namelist() if name.endswith(".class")]
+    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError) as exc:
+        raise ArchiveError(f"unreadable archive: {exc}") from exc
+    return found
+
+
 def _inside(data: bytes) -> list[bytes]:
     """The jar files with classes in a package for Android."""
     found, total = [], 0
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with open_zip(data) as archive:
             names = [n for n in archive.namelist() if re.fullmatch(r"libs/[^/]+\.jar", n)]
             if len(names) > MAX_LIBS:
                 raise TooLargeError("archive has too many files")

@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..files import read_inside
+from ..javascript.project import is_inside, without_links
 from ..javascript.semver import Range
 from ..metadata import ProjectError, is_remote, local, strings, table
 from ..project import excluded
@@ -47,7 +49,7 @@ class RustProject:
 def read_cargo(root: Path) -> dict[str, Any]:
     path = root / "Cargo.toml"
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8-sig"))
+        return tomllib.loads(read_inside(root, path.name).decode("utf-8-sig"))
     except (OSError, ValueError, RecursionError) as exc:
         raise ProjectError(f"cannot read {path}: {exc}") from exc
 
@@ -118,10 +120,13 @@ def load_project(root: Path) -> RustProject:
     ambiguous = {name.replace("-", "_") for name, why in skipped if why.startswith("stands")}
     for name in ambiguous:
         del found[name]
+    files = _sources(root, source or _targets(root, manifest), exclude)
+    sources, links = without_links(root, files)
+    skipped += links
     return RustProject(
         root,
         list(found.values()),
-        _sources(root, source or _targets(root, manifest), exclude),
+        sources,
         set(ignore),
         skipped,
     )
@@ -136,7 +141,7 @@ def _targets(root: Path, manifest: dict[str, Any]) -> list[str]:
         path = target.get("path") if isinstance(target, dict) else None
         if not isinstance(path, str) or is_remote(path):
             continue
-        if (root / path).resolve().is_relative_to(root.resolve()):
+        if is_inside(root / path, root):
             found.add(Path(path).parent.as_posix())
     return sorted(f for f in found if (root / f).is_dir())
 
@@ -146,6 +151,8 @@ def _sources(root: Path, configured: list[str], exclude: list[str]) -> list[Path
     for base in bases:
         if not base.exists():
             raise ProjectError(f"depfloor.source path does not exist: {base}")
+        if not is_inside(base, root):
+            raise ProjectError(f"the path of the source code is outside of the project: {base}")
     files = {base for base in bases if base.is_file()}
     for base in bases:
         for folder, folders, names in os.walk(base):

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .api import Symbol
 from .check import Finding, Result
+from .files import line_and_column, line_starts, read_source
 from .metadata import ProjectError
 from .usage import Usage
 
@@ -75,9 +76,7 @@ def check(root: Path) -> Result:
     findings: dict[tuple[str, str], Finding] = {}
     for path in programs:
         try:
-            data = path.read_bytes()
-            if len(data) > MAX_FILE:
-                raise ValueError("file is too large")
+            data = read_source(path, MAX_FILE)
             text = data.decode("latin-1")
             used = new_commands(text)
         except (OSError, ValueError) as exc:
@@ -92,14 +91,14 @@ def check(root: Path) -> Result:
         result.checked.append((path.name, declared, "0.3"))
         if (int(said[1]), int(said[2])) >= (0, 3):
             continue
+        starts = line_starts(text)
         for name, position in used:
             symbol = Symbol((name,))
             finding = findings.setdefault(
                 (declared, name),
                 Finding("Whitespace", said[0], symbol, "too-new", declared, "0.3", "0.3", []),
             )
-            line = text.count("\n", 0, position) + 1
-            column = position - text.rfind("\n", 0, position)
+            line, column = line_and_column(starts, position)
             finding.usages.append(Usage(symbol, path, line, column))
     result.findings = list(findings.values())
     return result

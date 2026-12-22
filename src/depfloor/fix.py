@@ -228,14 +228,15 @@ def _edit_python(
 
     spelled = re.escape(name).replace(r"\-", "[-_.]+")
     declared = re.compile(
-        rf"(?<![\w.-]){spelled}\s*(?:\[[\w\s,.-]*\]\s*)?\(?\s*({CLAUSES})", re.IGNORECASE
+        rf"(?<![\w.-]){spelled}\s{{0,99}}(?:\[[\w\s,.-]*\]\s{{0,99}})?\(?\s{{0,99}}({CLAUSES})",
+        re.IGNORECASE,
     )
     candidates = [
         _Candidate(m.start(1), m.end(1), _python_options(m[1], floor))
         for m in declared.finditer(text)
     ]
     if target.name == "pyproject.toml" and "poetry" in text:
-        for m in re.finditer(r"""(["'])([\^~<>=]?[^"'\n]*\d[^"'\n]*)\1""", text):
+        for m in re.finditer(r"""(["'])([\^~<>=]?[^"'\n]{0,99}?\d[^"'\n]{0,99})\1""", text):
             candidates.append(_Candidate(m.start(2), m.end(2), _poetry_options(m[2], floor)))
     yield from _edit(target, name, [c for c in candidates if c.options], accepted)
 

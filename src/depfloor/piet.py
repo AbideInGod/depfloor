@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .api import Symbol
 from .check import Finding, Result
+from .files import read_source
 from .metadata import ProjectError
 from .usage import Usage
 
@@ -264,9 +265,7 @@ def check(root: Path) -> Result:
     findings: dict[Colour, Finding] = {}
     for path in programs:
         try:
-            if path.stat().st_size > MAX_FILE:
-                raise ValueError("file is too large")
-            others = other_colours(path.read_bytes())
+            others = other_colours(read_source(path, MAX_FILE))
         except (OSError, ValueError) as exc:
             result.unparsed.append((path, str(exc)))
             continue
