@@ -5,7 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const TOOL_VERSION = "0.8.0";
+const TOOL_VERSION = "0.9.0";
 const WINDOWS = process.platform === "win32";
 
 const MANIFESTS = [

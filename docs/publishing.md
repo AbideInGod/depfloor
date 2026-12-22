@@ -5,7 +5,7 @@ You need no programming for this, only a browser and, twice, a terminal. The thr
 Two rules:
 
 - **Never paste a password or token into a chat, a file or an issue.** Type it only into the website or the terminal that asks for it. The steps below are chosen so that you need no token at all.
-- Do this after the version of depfloor that they use is on [PyPI](https://pypi.org/project/depfloor/). For what is here now, that is 0.8.0, which is there.
+- Do this after the version of depfloor that they use is on [PyPI](https://pypi.org/project/depfloor/). For what is here now, that is 0.9.0, which is there.
 
 To open a terminal on Windows: press the Windows key, type `powershell`, press Enter. "The depfloor folder" below is the folder with this project. To get a fresh copy, open <https://github.com/AbideInGod/depfloor>, click **Code**, then **Download ZIP**, and extract it. In the terminal, type `cd`, a space, drag the folder into the window, and press Enter.
 

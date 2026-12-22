@@ -1,6 +1,6 @@
 {
   "name": "depfloor",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Find the APIs you use that your declared dependency versions lack. Runs the Python tool depfloor through uv, which must be installed",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/AbideInGod/depfloor.git", "directory": "npm" },
