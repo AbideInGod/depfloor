@@ -9,6 +9,7 @@ import sys
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 from . import (
     __version__,
@@ -20,10 +21,15 @@ from . import (
     notes,
     piet,
     report,
+    review,
     safest,
+    screen,
     security,
     shell,
+    snippet,
     suggest,
+    watch,
+    web,
     whitespace,
 )
 from . import diff as compare_versions
@@ -39,6 +45,7 @@ from .dart import check as dart_check
 from .dart import project as dart_project
 from .dart.registry import DEFAULT_REGISTRY as DEFAULT_PUB
 from .dart.registry import PubRegistry
+from .files import read_source
 from .fix import fix, write_files
 from .golang import check as go_check
 from .golang import project as go_project
@@ -100,6 +107,10 @@ class NoSourcesError(ProjectError):
     pass
 
 
+class NothingChangedError(ProjectError):
+    """Which is no problem."""
+
+
 TEXT = text_languages.LANGUAGES
 PACKAGED = (
     *("python", "javascript", "rust", "php", "go", "java", "csharp", "ruby", "dart"),
@@ -109,9 +120,7 @@ PROGRAMS_ONLY = ("shell", "lolcode", "whitespace", "intercal", "piet")
 JAVA = ("pom.xml", "build.gradle", "build.gradle.kts")
 
 
-def main(argv: list[str] | None = None) -> int:
-    # What is read from an archive has a limit, so Python need not warn about each file.
-    warnings.filterwarnings("ignore", "Overlapped entries", UserWarning)
+def _parse(words: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="depfloor",
         description="Check that your code works at both ends of its declared dependency ranges, "
@@ -172,11 +181,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--summary", type=Path, metavar="FILE", help="also add a table in Markdown to this file"
     )
+    _add_files(parser)
     _add_notes(parser)
     parser.add_argument("-v", "--verbose", action="store_true", help="list everything checked")
     parser.add_argument("--version", action="version", version=f"depfloor {__version__}")
-    parser.set_defaults(command="check", packages=[])
-    words = sys.argv[1:] if argv is None else argv
+    parser.set_defaults(command="check", packages=[], base=None, comment=None)
     if words and words[0] in COMMANDS:
         args = COMMANDS[words[0]]().parse_args(words[1:], parser.parse_args([]))
         args.command = words[0]
@@ -186,7 +195,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--all is for every dependency; name no packages")
     if args.fix and args.no_locate:
         parser.error("--fix needs to know the releases that --no-locate does not search for")
+    return args
 
+
+def main(argv: list[str] | None = None) -> int:
+    # What is read from an archive has a limit, so Python need not warn about each file.
+    warnings.filterwarnings("ignore", "Overlapped entries", UserWarning)
+    args = _parse(sys.argv[1:] if argv is None else argv)
     # Never fail to print a file name that the console's encoding lacks.
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
@@ -225,6 +240,7 @@ def _upgrade_parser() -> argparse.ArgumentParser:
     )
     _add_common(parser, PACKAGED)
     parser.add_argument("--no-locate", action="store_true", help="fewer downloads")
+    _add_files(parser)
     _add_notes(parser)
     parser.add_argument("--strict", action="store_true", help="warnings are problems, too")
     parser.add_argument("--summary", type=Path, metavar="FILE", help="also add a table to a file")
@@ -294,6 +310,93 @@ def _age_parser() -> argparse.ArgumentParser:
         f"{age.DEFAULT_MONTHS})",
     )  # fmt: skip
     _add_common(parser, age.LANGUAGES, ("text", "json"))
+    return parser
+
+
+def _review_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor review",
+        description="Compare the versions of your dependencies with those of another branch or "
+        "commit, and find out what the change breaks in your code. Made for pull requests.",
+    )
+    parser.add_argument(
+        "--base", required=True, metavar="REVISION", help="such as origin/main or HEAD~1"
+    )
+    parser.add_argument("--path", type=Path, help="the project's directory (default: this one)")
+    parser.add_argument(
+        "--all", action="store_true", help="every project in the directory and below it"
+    )
+    parser.add_argument(
+        "--comment", type=Path, metavar="FILE",
+        help="write the text for a comment to this file; it is empty if no version changed",
+    )  # fmt: skip
+    _add_common(parser, PACKAGED)
+    parser.add_argument("--no-locate", action="store_true", help="fewer downloads")
+    parser.add_argument("--strict", action="store_true", help="warnings are problems, too")
+    parser.add_argument("--summary", type=Path, metavar="FILE", help="also add a table to a file")
+    _add_files(parser)
+    _add_notes(parser)
+    parser.add_argument("-v", "--verbose", action="store_true", help="list everything checked")
+    return parser
+
+
+def _add_files(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--html", type=Path, metavar="FILE", help="also write the results as a web page"
+    )
+    parser.add_argument(
+        "--sarif", type=Path, metavar="FILE",
+        help="also write them for GitHub's Security tab and other tools that read SARIF",
+    )  # fmt: skip
+
+
+def _snippet_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor snippet",
+        description="Check code that is in no project yet, such as what an AI wrote: does each "
+        "package exist, and does it have the functions and parameters that the code uses? "
+        f"For {' and '.join(snippet.LANGUAGES)}. Never runs the code.",
+    )
+    parser.add_argument("file", help="a file with the code, or - for what is piped in")
+    parser.add_argument(
+        "--with", action="append", default=[], dest="versions", metavar="NAME@VERSION",
+        help="look at this version, not the newest; can be repeated",
+    )  # fmt: skip
+    parser.add_argument(
+        "--path", type=Path, help="a project; look at the versions in its lock file"
+    )
+    _add_common(parser, snippet.LANGUAGES, ("text", "json"))
+    return parser
+
+
+def _watch_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor watch",
+        description="Check again whenever a file of the project changes, and once in a while "
+        "because new releases may be out. Stop with Ctrl+C.",
+        epilog="examples: depfloor watch; depfloor watch upgrade --path web",
+    )
+    parser.add_argument(
+        "--every", type=float, default=60, metavar="MINUTES",
+        help="how often to look for new releases (default: 60)",
+    )  # fmt: skip
+    parser.add_argument(
+        "words", nargs=argparse.REMAINDER, metavar="...",
+        help="what to run, as without watch (default: the usual check)",
+    )  # fmt: skip
+    return parser
+
+
+def _view_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor view",
+        description="Go through the results on the whole screen, with the code of each place.",
+        epilog="examples: depfloor view; depfloor view upgrade pydantic",
+    )
+    parser.add_argument(
+        "words", nargs=argparse.REMAINDER, metavar="...",
+        help="a check or an upgrade, as without view (default: the usual check)",
+    )  # fmt: skip
     return parser
 
 
@@ -416,8 +519,12 @@ COMMANDS = {
     "upgrade": _upgrade_parser,
     "safe": _safe_parser,
     "migrate": _migrate_parser,
+    "review": _review_parser,
     "security": _security_parser,
     "age": _age_parser,
+    "snippet": _snippet_parser,
+    "watch": _watch_parser,
+    "view": _view_parser,
     "when": _when_parser,
     "diff": _diff_parser,
     "test": _test_parser,
@@ -496,6 +603,86 @@ def _age(args: argparse.Namespace) -> int:
     if any(entry.is_too_new for entry in found.entries):
         return 1
     return 2 if found.failed or not found.entries else 0
+
+
+def _snippet(args: argparse.Namespace) -> int:
+    file = Path(args.file)
+    try:
+        data = (
+            sys.stdin.buffer.read(snippet.MAX_CODE + 1) if args.file == "-" else read_source(file)
+        )
+        code = data.decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ProjectError(f"cannot read the code: {exc}") from exc
+    language = args.language
+    if language == "auto":
+        scripts = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+        language = "javascript" if file.suffix in scripts else "python"
+    found = check_code(code, language, args.versions, args.path, args.index_url)
+    print(report.snippets_as_json(found) if args.format == "json" else report.snippets(found))
+    if found.problems:
+        return 1
+    return 2 if found.failed else 0
+
+
+def check_code(
+    code: str,
+    language: str,
+    versions: list[str] | None = None,
+    path: Path | None = None,
+    url: str | None = None,
+) -> snippet.Report:
+    """``versions`` are such as httpx@0.27.0, and win against those in the project's lock file."""
+    known: dict[str, str] = {}
+    if path:
+        known = {name: found[-1] for name, found in read_lock(path.resolve(), language)[1].items()}
+    for name, version in Upgrade.parse(versions or []).targets.items():
+        if version is None:
+            raise ProjectError(f"which version of {name}? write {name}@VERSION")
+        known[name] = version
+    return snippet.check(code, language, known, url)
+
+
+def _watch(args: argparse.Namespace, rounds: int = 0) -> int:
+    inner = _parse(args.words)
+    if inner.command not in ("check", "upgrade", "safe", "security", "age"):
+        raise ProjectError(f"cannot watch {inner.command}")
+    if not args.every > 0:
+        raise ProjectError("--every must be more than 0")
+    root = (inner.path or Path()).resolve()
+    written = [inner.summary, inner.html, inner.sarif, inner.save_baseline]
+    ignored = {path.resolve() for path in written if path}
+    output = sys.stdout if inner.format == "text" else sys.stderr
+    folder = root.parent if root.is_file() else root
+    return watch.loop(
+        folder,
+        lambda: main(args.words),
+        lambda text: print(report.printable(text.strip()), file=output, flush=True),
+        args.every,
+        ignored,
+        rounds,
+    )
+
+
+def _view(args: argparse.Namespace) -> int:
+    inner = _parse(args.words)
+    if inner.command not in ("check", "upgrade") or inner.all or inner.fix:
+        raise ProjectError("this shows a check or an upgrade of one project")
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ProjectError("this needs a terminal; leave out `view` for plain text")
+    root = inner.path.resolve() if inner.path else Path.cwd()
+    if inner.language == "auto":
+        _require_project(root)
+    language = _language(root) if inner.language == "auto" else inner.language
+    base = root.parent if root.is_file() else root
+    results: list[Result] = []
+
+    def load() -> screen.View:
+        results.append(_look(root, language, inner))
+        return report.view(results[-1], base, root.name)
+
+    screen.show(load)
+    return _exit_code(results[-1], inner.strict)
 
 
 def _diff(args: argparse.Namespace) -> int:
@@ -819,8 +1006,11 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
     if args.command in UPGRADES:
         if language in PROGRAMS_ONLY:
             raise ProjectError(f"{language} programs have no dependencies to upgrade")
-        upgrade = Upgrade.parse(args.packages)
-        upgrade.lock, upgrade.locked = read_lock(root, language)
+        if args.command == "review":
+            upgrade = _changes(root, language, args.base)
+        else:
+            upgrade = Upgrade.parse(args.packages)
+            upgrade.lock, upgrade.locked = read_lock(root, language)
     if language == "lolcode":
         return lolcode.check(root)
     if language in PROGRAMS_ONLY:
@@ -835,6 +1025,8 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
         elif args.fix:
             raise ProjectError(f"--fix cannot change the files of {language} projects yet")
         other = kind.load(root)
+        if isinstance(upgrade, review.Review):
+            upgrade.adapt(other)
         if not other.sources:
             raise NoSourcesError(f"{kind.missing}; set source in {CONFIG}")
         return text_languages.check(kind, other, args.index_url, locate, args.between, upgrade)
@@ -868,6 +1060,8 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
         return dart_check.check(dart, pub, locate, args.between, upgrade)
     if language == "go":
         module = go_project.load_project(root)
+        if isinstance(upgrade, review.Review):
+            upgrade.adapt(module)
         _refuse_ranges(args)
         if not module.sources:
             raise NoSourcesError("no source files found")
@@ -877,12 +1071,16 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
         maven = MavenRegistry(args.index_url or DEFAULT_MAVEN)
         maven.any_major = upgrade is not None
         java = java_project.load_project(root, maven)
+        if isinstance(upgrade, review.Review):
+            upgrade.adapt(java)
         if not java.sources:
             raise NoSourcesError("no .java or .kt files found; set the property depfloor.source")
         return java_check.check(java, maven, locate, upgrade)
     if language == "csharp":
         _refuse_ranges(args)
         csharp = csharp_project.load_project(root)
+        if isinstance(upgrade, review.Review):
+            upgrade.adapt(csharp)
         if not csharp.sources:
             raise NoSourcesError("no source files found; set the property DepfloorSource")
         nuget = NugetRegistry(args.index_url or DEFAULT_NUGET)
@@ -898,6 +1096,24 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
     if not project.sources:
         raise NoSourcesError("no source files found; set tool.depfloor.source")
     return check(project, Index(args.index_url or DEFAULT_INDEX), locate, args.between, upgrade)
+
+
+def _load_pinned(root: Path, language: str) -> Any:
+    """A project of a language in which each dependency has one version."""
+    if language == "go":
+        return go_project.load_project(root)
+    if language == "csharp":
+        return csharp_project.load_project(root)
+    if language == "java":
+        return java_project.load_project(root)
+    return TEXT[language].load(root)
+
+
+def _changes(root: Path, language: str, base: str) -> Upgrade:
+    found = review.prepare(root, language, base, lambda folder: _load_pinned(folder, language))
+    if not found.changed:
+        raise NothingChangedError(f"no dependency has another version than in {base}")
+    return found
 
 
 def _refuse_ranges(args: argparse.Namespace) -> None:
@@ -925,7 +1141,10 @@ def _run(args: argparse.Namespace) -> int:
         _require_project(root)
     language = _language(root) if args.language == "auto" else args.language
     known = load_baseline(args.baseline) if args.baseline else set()
-    result = _check_and_fix(root, language, args, base)
+    try:
+        result = _check_and_fix(root, language, args, base)
+    except NothingChangedError as exc:
+        return _nothing_changed(args, str(exc))
     if args.save_baseline:
         return _save_baseline(args.save_baseline, [result])
     if args.baseline:
@@ -940,7 +1159,36 @@ def _run(args: argparse.Namespace) -> int:
         print(report.text(result, base, args.verbose, args.guards))
     if args.summary:
         _add_summary(args.summary, report.summary(result, base))
+    _write_files(args, [web.Part(root.name or "project", result)], base)
     return _exit_code(result, args.strict)
+
+
+def _nothing_changed(args: argparse.Namespace, text: str) -> int:
+    """A pull request that changes no version."""
+    print(json.dumps({"findings": [], "checked": []}) if args.format == "json" else text)
+    _write_files(args, [], Path.cwd())
+    return 0
+
+
+def _write_files(args: argparse.Namespace, parts: list[web.Part], base: Path) -> None:
+    """Those that were asked for, besides what is printed."""
+    here = Path.cwd().resolve()
+    # GitHub wants paths as seen from the root of the repository.
+    top = here if args.format == "github" and base.is_relative_to(here) else base
+    if args.html:
+        _write_file(args.html, report.web_page(parts, base))
+    if args.sarif:
+        results = [part.result for part in parts if part.result]
+        _write_file(args.sarif, report.sarif_of(results, top))
+    if args.comment:
+        _write_file(args.comment, report.comment(parts, top, args.base))
+
+
+def _write_file(file: Path, text: str) -> None:
+    try:
+        file.write_text(text, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise ProjectError(f"cannot write {file.name}: {exc.strerror or exc}") from exc
 
 
 def _add_summary(file: Path, text: str) -> None:
@@ -991,7 +1239,8 @@ def _run_all(root: Path, args: argparse.Namespace) -> int:
     here = Path.cwd().resolve()
     base = here if args.format == "github" and root.is_relative_to(here) else root
     codes, results, entries = [], [], []
-    without_sources = 0
+    without_sources = unchanged = 0
+    parts: list[web.Part] = []
     for folder, language in find_projects(root):
         if args.language not in ("auto", language):
             continue
@@ -1002,13 +1251,18 @@ def _run_all(root: Path, args: argparse.Namespace) -> int:
         except NoSourcesError:
             without_sources += 1
             continue
+        except NothingChangedError:
+            unchanged += 1
+            continue
         except ProjectError as exc:
             codes.append(2)
+            parts.append(web.Part(title, None, str(exc)))
             entries.append({"path": name, "language": language, "error": str(exc)})
             if args.format != "json":
                 print(report.printable(f"== {title}\nfailed: {exc}".replace("\n", " | ")) + "\n")
             continue
         results.append(result)
+        parts.append(web.Part(title, result))
         if args.baseline:
             hide_known(result, known, args.baseline.parent)
         codes.append(_exit_code(result, args.strict))
@@ -1022,6 +1276,9 @@ def _run_all(root: Path, args: argparse.Namespace) -> int:
                 report.printable(f"== {title}")
                 + f"\n{report.text(result, root, args.verbose, args.guards)}\n"
             )
+    if not codes and unchanged:
+        return _nothing_changed(args, f"no dependency has another version than in {args.base}")
+    _write_files(args, parts, base)
     if not codes:
         raise ProjectError(f"found nothing to check in {root} and below")
     if args.save_baseline:
@@ -1042,7 +1299,7 @@ def _run_all(root: Path, args: argparse.Namespace) -> int:
 
 
 # Those that compare the versions in use with newer ones.
-UPGRADES = ("upgrade", "safe", "migrate", "security")
+UPGRADES = ("upgrade", "safe", "migrate", "security", "review")
 RUN: dict[str, Callable[[argparse.Namespace], int]] = {
     "when": _when,
     "diff": _diff,
@@ -1052,4 +1309,7 @@ RUN: dict[str, Callable[[argparse.Namespace], int]] = {
     "migrate": _migrate,
     "security": _security,
     "age": _age,
+    "snippet": _snippet,
+    "watch": _watch,
+    "view": _view,
 }

@@ -64,7 +64,7 @@ def read_manifest(root: Path) -> dict[str, Any]:
     return content
 
 
-def load_project(root: Path) -> JsProject:
+def load_project(root: Path, with_sources: bool = True) -> JsProject:
     manifest = read_manifest(root)
     config = manifest.get("depfloor", {})
     if not isinstance(config, dict) or set(config) - {"ignore", "source", "exclude"}:
@@ -88,7 +88,8 @@ def load_project(root: Path) -> JsProject:
             dependencies.setdefault(name, JsDependency(name, [])).ranges.append(parsed)
     if not dependencies and not skipped and manifest.get("workspaces"):
         raise ProjectError("this is a workspace; run depfloor in the directory of each package")
-    sources, links = without_links(root, find_sources(root, source, exclude))
+    found = find_sources(root, source, exclude) if with_sources else []
+    sources, links = without_links(root, found)
     skipped += links
     return JsProject(
         root=root,

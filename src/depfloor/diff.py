@@ -347,11 +347,7 @@ def _tree(root: Path) -> Files:
 
 
 def _from_git(root: Path, revision: str) -> Files:
-    if not re.fullmatch(r"[\w][\w./@^~+-]*", revision):
-        raise ProjectError(f"not a revision of git: {revision}")
-    git = shutil.which("git")
-    if git is None:
-        raise ProjectError("--against-git needs git, which was not found")
+    git = _git(revision)
     # These run no filters, hooks or other programs that the repository may name.
     listed = _run_git(git, root, ["ls-tree", "-r", "-z", "-l", revision], b"", revision)
     wanted: list[tuple[str, bytes]] = []
@@ -378,6 +374,15 @@ def _from_git(root: Path, revision: str) -> Files:
         found[name] = data if length_ <= MAX_SOURCE else None
         position = end + length_ + 2
     return found
+
+
+def _git(revision: str) -> str:
+    if not re.fullmatch(r"[\w][\w./@^~+-]*", revision):
+        raise ProjectError(f"not a revision of git: {revision}")
+    git = shutil.which("git")
+    if git is None:
+        raise ProjectError("this needs git, which was not found")
+    return git
 
 
 def _run_git(git: str, root: Path, options: list[str], given: bytes, revision: str) -> bytes:

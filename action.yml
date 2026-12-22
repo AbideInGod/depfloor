@@ -25,6 +25,19 @@ inputs:
       Compare a Python, JavaScript or Rust library with its last release, if this is true. Fails
       if something breaks and the version number does not say so
     default: "false"
+  comment:
+    description: >-
+      In pull requests, compare the versions with those before, and write a comment that says what
+      the change breaks, if this is true. Needs the permission "pull-requests" to write
+    default: "false"
+  security-tab:
+    description: >-
+      Show the results in the repository's Security tab, too, if this is true. Needs the
+      permission "security-events" to write
+    default: "false"
+  notes:
+    description: Show what release notes say about what was removed, if this is true
+    default: "false"
   strict:
     description: Fail because of warnings, too, such as about deprecated names, if this is true
     default: "false"
@@ -65,6 +78,12 @@ runs:
         DEPFLOOR_UPGRADE: ${{ inputs.upgrade }}
         DEPFLOOR_DIFF: ${{ inputs.diff }}
         DEPFLOOR_STRICT: ${{ inputs.strict }}
+        DEPFLOOR_COMMENT: ${{ inputs.comment }}
+        DEPFLOOR_SECURITY_TAB: ${{ inputs.security-tab }}
+        DEPFLOOR_NOTES: ${{ inputs.notes }}
+        DEPFLOOR_PULL: ${{ github.event.pull_request.number }}
+        DEPFLOOR_BASE: ${{ github.event.pull_request.base.sha }}
+        GH_TOKEN: ${{ inputs.token }}
       run: |
         run() { uvx --no-config --python ">=3.12" --from "$DEPFLOOR_SOURCE" depfloor "$@"; }
         if [ "$DEPFLOOR_DIFF" = true ] && [ "$DEPFLOOR_UPGRADE$DEPFLOOR_ALL$DEPFLOOR_BASELINE" != falsefalse ]; then
@@ -90,14 +109,41 @@ runs:
         fi
         options=(--format github "--summary=$GITHUB_STEP_SUMMARY")
         if [ "$DEPFLOOR_STRICT" = true ]; then options+=(--strict); fi
+        if [ "$DEPFLOOR_NOTES" = true ]; then options+=(--notes); fi
+        # Runs depfloor, and sends what it found to the Security tab, whatever it says.
+        checked() {
+          local code=0 results="$RUNNER_TEMP/depfloor.sarif"
+          if [ "$DEPFLOOR_SECURITY_TAB" = true ]; then
+            run "$@" "--sarif=$results" "${last[@]}" || code=$?
+            if [ -s "$results" ]; then bash "$DEPFLOOR_SOURCE/.github/security-tab.sh" "$results"; fi
+          else
+            run "$@" "${last[@]}" || code=$?
+          fi
+          return "$code"
+        }
+        last=()
+        if [ "$DEPFLOOR_COMMENT" = true ] && [ -n "$DEPFLOOR_PULL" ]; then
+          git fetch --quiet --depth 1 origin "$DEPFLOOR_BASE"
+          options=(review "${options[@]}" "--base=$DEPFLOOR_BASE" "--path=$DEPFLOOR_PATH")
+          options+=("--comment=$RUNNER_TEMP/depfloor-comment.md")
+          if [ "$DEPFLOOR_LANGUAGE" != auto ]; then options+=("--language=$DEPFLOOR_LANGUAGE"); fi
+          if [ "$DEPFLOOR_ALL" = true ]; then options+=(--all); fi
+          code=0
+          checked "${options[@]}" || code=$?
+          if [ -e "$RUNNER_TEMP/depfloor-comment.md" ]; then
+            bash "$DEPFLOOR_SOURCE/.github/comment.sh" "$RUNNER_TEMP/depfloor-comment.md"
+          fi
+          exit "$code"
+        fi
         if [ "$DEPFLOOR_UPGRADE" = true ]; then
           options=(upgrade "${options[@]}" "--path=$DEPFLOOR_PATH")
           if [ "$DEPFLOOR_LANGUAGE" != auto ]; then options+=("--language=$DEPFLOOR_LANGUAGE"); fi
           if [ "$DEPFLOOR_ALL" = true ]; then options+=(--all); fi
-          run "${options[@]}"
+          checked "${options[@]}"
           exit
         fi
         options+=("--language=$DEPFLOOR_LANGUAGE")
         if [ "$DEPFLOOR_ALL" = true ]; then options+=(--all); fi
         if [ -n "$DEPFLOOR_BASELINE" ]; then options+=("--baseline=$DEPFLOOR_BASELINE"); fi
-        run "${options[@]}" -- "$DEPFLOOR_PATH"
+        last=(-- "$DEPFLOOR_PATH")
+        checked "${options[@]}"

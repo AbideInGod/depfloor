@@ -9,11 +9,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import __version__, cli
+from . import __version__, cli, report
 from .diff import LANGUAGES as COMPARED
 from .history import LANGUAGES
+from .metadata import ProjectError
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
 MAX_LINE = 1024 * 1024
@@ -27,6 +29,11 @@ LANGUAGE = {
     "description": "Such as python, javascript, rust, php, ruby, dart, go, java, csharp, swift, "
     "elixir, erlang, scala, clojure, julia, r, lua or cpp (also for C). "
     "Only needed if it is not clear.",
+}
+PACKAGES = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": "Such as pydantic or react@19; empty for every dependency",
 }
 PATH = {"type": "string", "description": "Absolute path of the project's directory"}
 
@@ -67,11 +74,7 @@ TOOLS = [
         "API in use that the newer version does not have. Changed behaviour is not found.",
         {
             "path": PATH,
-            "packages": {
-                "type": "array",
-                "items": {"type": "string"},
-                "description": "Such as pydantic or react@19; empty for every dependency",
-            },
+            "packages": PACKAGES,
             "language": LANGUAGE,
         },
         "path",
@@ -91,6 +94,39 @@ TOOLS = [
         },
         "package",
         "name",
+    ),
+    _tool(
+        "check_code",
+        "Check code for made-up names",
+        "Check code before you suggest or save it: does each package that it imports exist, and "
+        "does it have the functions, methods and parameters that the code uses? Finds names that "
+        "were made up, or that are from another version. For python and javascript.",
+        {
+            "code": {"type": "string", "description": "The code, with its imports"},
+            "language": LANGUAGE,
+            "path": {
+                "type": "string",
+                "description": "Absolute path of the project that it is for, to look at the "
+                "versions in its lock file (default: the newest versions)",
+            },
+        },
+        "code",
+    ),
+    _tool(
+        "find_safe_versions",
+        "Find safe versions",
+        "For each dependency of a project, find the newest version that still has everything the "
+        "code uses. Use before changing versions.",
+        {"path": PATH, "packages": PACKAGES, "language": LANGUAGE},
+        "path",
+    ),
+    _tool(
+        "check_security",
+        "Find security holes and safe updates",
+        "List known security holes in the versions that a project uses, and for each the lowest "
+        "version without them that still has everything the code uses. Asks osv.dev.",
+        {"path": PATH, "packages": PACKAGES, "language": LANGUAGE},
+        "path",
     ),
     _tool(
         "compare_versions",
@@ -130,6 +166,8 @@ def _arguments(name: str, given: dict[str, Any]) -> list[str]:
     packages = given.get("packages", [])
     if not all(isinstance(package, str) for package in packages):
         raise _InvalidError("invalid argument packages")
+    if name == "check_code":  # Which is no command, as the code is in no file.
+        return []
     options = ["--format=json"]
     if language := given.get("language"):
         options.append(f"--language={language}")
@@ -137,13 +175,28 @@ def _arguments(name: str, given: dict[str, Any]) -> list[str]:
         return [*options, *(["--all"] if given.get("all") else []), "--", given["path"]]
     if name == "check_upgrade":
         return ["upgrade", *options, f"--path={given['path']}", "--", *packages]
+    if name in ("find_safe_versions", "check_security"):
+        command = "safe" if name == "find_safe_versions" else "security"
+        return [command, *options, f"--path={given['path']}", "--", *packages]
     if name == "compare_versions":
         newer = [given["new"]] if given.get("new") else []
         return ["diff", *options, "--", given["package"], given["old"], *newer]
     return ["when", *options, "--", given["package"], given["name"]]
 
 
+def _check_code(given: dict[str, Any]) -> str:
+    _arguments("check_code", given)
+    path = Path(given["path"]) if given.get("path") else None
+    found = cli.check_code(given["code"], given.get("language") or "python", path=path)
+    return report.snippets_as_json(found)
+
+
 def _call(name: str, given: dict[str, Any]) -> dict[str, Any]:
+    if name == "check_code":
+        try:
+            return {"content": [{"type": "text", "text": _check_code(given)}], "isError": False}
+        except ProjectError as exc:
+            return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
     output, errors = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
         try:

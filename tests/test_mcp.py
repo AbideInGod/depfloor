@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from conftest import FakeIndex
 
-from depfloor import __version__, cli, history, mcp
+from depfloor import __version__, cli, history, mcp, snippet
 
 
 def talk(*messages: object) -> list[dict]:
@@ -44,7 +44,15 @@ def test_start():
     assert found["serverInfo"] == {"name": "depfloor", "version": __version__}
     assert not talk({"jsonrpc": "2.0", "method": "notifications/initialized"})
     names = [tool["name"] for tool in ask("tools/list")["tools"]]
-    assert names == ["check_project", "check_upgrade", "when_added", "compare_versions"]
+    assert names == [
+        "check_project",
+        "check_upgrade",
+        "when_added",
+        "check_code",
+        "find_safe_versions",
+        "check_security",
+        "compare_versions",
+    ]
 
 
 def test_tools(project):
@@ -100,3 +108,18 @@ def test_the_plugin_has_the_same_version():
     plugin = json.loads((root / ".claude-plugin" / "plugin.json").read_text())
     assert plugin["version"] == __version__
     assert plugin["mcpServers"]["depfloor"]["args"] == [f"depfloor@{__version__}", "mcp"]
+
+
+def test_code_that_is_in_no_file(project, monkeypatch):
+    monkeypatch.setattr(snippet, "Index", lambda url: cli.Index(url))
+    answer = call("check_code", code="import lib\nlib.new()\nlib.old()\n")
+    assert answer["isError"] is False
+    found = json.loads(answer["content"][0]["text"])
+    assert [p["symbol"] for p in found["problems"]] == ["lib.old"]
+    assert call("check_code", code="import (")["isError"] is True
+    assert call("check_code", code="x", language="piet")["isError"] is True
+
+
+def test_safe_versions(project):
+    answer = call("find_safe_versions", path=project)
+    assert "lib" in answer["content"][0]["text"]

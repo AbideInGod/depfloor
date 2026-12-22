@@ -98,6 +98,16 @@ def load_project(root: Path) -> Project:
     )
 
 
+def load_dependencies(root: Path) -> list[Dependency]:
+    """Only those, for a copy of a project without its code."""
+    pyproject = read_pyproject(root)
+    listed = table(pyproject, "tool", "depfloor").get("requirements", [])
+    metadata = read_metadata(root, pyproject, strings(listed, "tool.depfloor.requirements"))
+    name = canonicalize_name(metadata.name)
+    pythons = _pythons(metadata.requires_python)
+    return _dependencies(metadata.base, metadata.extras, name, pythons)[0]
+
+
 def _pythons(requires: str) -> list[str]:
     try:
         specs = [SpecifierSet(alternative) for alternative in requires.split("||")]

@@ -10,9 +10,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import age, migrate, security
+from . import age, migrate, sarif, screen, security, snippet, web
 from .check import Finding, Result, suggested_floors
 from .diff import Diff
+from .files import read_source
 from .fix import Change
 from .guards import guard
 from .history import History
@@ -95,6 +96,22 @@ def _said(finding: Finding) -> list[str]:
         *(f'{finding.package} {note.version} says: "{line}"' for line in note.lines),
         note.url,
     ]
+
+
+def sarif_of(results: list[Result], root: Path) -> str:
+    def warned(result: Result) -> list[tuple[str, str, str, list[Usage]]]:
+        kinds = ["deprecated"] * len(result.deprecated) + ["unlisted"] * len(result.unlisted)
+        names = [f"{d.package} {d.symbol}" for d in result.deprecated]
+        names += [u.name for u in result.unlisted]
+        texts = _warned(result)
+        return [(k, n, printable(t), u) for k, n, (t, u) in zip(kinds, names, texts, strict=True)]
+
+    content = sarif.build(results, root, lambda f: printable(_explain(f)), warned)
+    return json.dumps(content, indent=2)
+
+
+def web_page(parts: list[web.Part], root: Path) -> str:
+    return web.page(parts, _explain, _said, _warned, lambda u: _place(u, root, column=False))
 
 
 def _place(usage: Usage, root: Path, column: bool = True) -> str:
@@ -315,12 +332,68 @@ def as_dict(result: Result, root: Path) -> dict[str, Any]:
     }
 
 
+MARK = "<!-- depfloor -->"  # tells the action which comment is its own
+
+
+def comment(parts: list[web.Part], root: Path, base: str) -> str:
+    """Markdown for a pull request, or nothing if it changes no dependency."""
+    lines: list[str] = []
+    count = unsure = 0
+    for part in parts:
+        result = part.result
+        if result is None:
+            lines += [f"Not checked: {_plain(part.title)}: {_plain(part.error)}", ""]
+            continue
+        rows = [entry for entry in result.checked if entry[1] != entry[2]]
+        if not rows and not result.failed and not result.skipped:
+            continue
+        count += len(result.findings)
+        unsure += len(result.unsure)
+        if len(parts) > 1:
+            lines += [f"#### {_plain(part.title)}", ""]
+        if rows:
+            lines += ["| Dependency | From | To | Your code |", "| --- | --- | --- | --- |"]
+        for name, low, high in rows[:MAX_ROWS]:
+            gone = sum(f.package == name for f in result.findings)
+            open_ = sum(package == name for package, _ in result.unsure)
+            state = f"❌ {_problems(gone, open_)}" if gone else "✅ all that it uses is still there"
+            if open_ and not gone:
+                state = f"⚠️ not sure about {open_} name{'s' * (open_ != 1)}"
+            lines.append(f"| {_cell(name)} | {_cell(str(low))} | {_cell(str(high))} | {state} |")
+        lines.append("")
+        for finding in result.findings[:MAX_ROWS]:
+            lines.append(f"- {_plain(_explain(finding))}")
+            shown = [_code(_place(u, root, column=False)) for u in finding.usages[:5]]
+            more = f" and {len(finding.usages) - 5} more" if len(finding.usages) > 5 else ""
+            lines.append(f"  - in {', '.join(shown)}{more}")
+            lines += [f"  - {_plain(line)}" for line in _said(finding)]
+        if len(result.findings) > MAX_ROWS:
+            lines.append(f"- and {len(result.findings) - MAX_ROWS} more")
+        for name, reason in (*result.failed, *result.skipped):
+            lines.append(f"- Not checked: {_plain(name)}: {_plain(reason)}")
+        lines += [f"- Note: {_plain(note)}" for note in result.notes]
+        lines.append("")
+    if not lines:
+        return ""
+    title = "nothing that your code uses is gone"
+    if count:
+        title = f"this breaks {count} thing{'s' * (count != 1)} that your code uses"
+    elif unsure:
+        title = "nothing that your code uses is surely gone"
+    head = [MARK, f"### depfloor: {title}", ""]
+    end = f"<sub>Compared with {_plain(base)}. Changed behaviour is not found, so tests are still "
+    end += "needed. Made by [depfloor](https://github.com/AbideInGod/depfloor).</sub>"
+    text = "\n".join([*head, *lines, end])
+    return text if len(text) < MAX_COMMENT else "\n".join([*head, "The list is too long.", "", end])
+
+
 def _escape(value: str, prop: bool = False) -> str:
     value = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     return value.replace(":", "%3A").replace(",", "%2C") if prop else value
 
 
 MAX_ROWS = 50
+MAX_COMMENT = 60_000  # GitHub takes 65,536 characters
 
 
 def _plain(text: str) -> str:
@@ -720,6 +793,90 @@ def migration_as_json(found: Migration, root: Path, is_written: bool) -> str:
             for d in found.done
         ],
         "by_hand": [{**entry(e.finding, e.usage), "reason": e.reason} for e in found.left],
+    }
+    return json.dumps(content, indent=2)
+
+
+def view(result: Result, root: Path, title: str) -> screen.View:
+    """What to show on the whole screen."""
+
+    def places(usages: list[Usage]) -> list[str]:
+        lines = []
+        for usage in usages[:20]:
+            lines += [_place(usage, root, column=False), *_around(usage), ""]
+        return lines
+
+    items = []
+    for finding in result.findings:
+        details = [*_said(finding), *([""] if _said(finding) else []), *places(finding.usages)]
+        items.append(screen.Item(_explain(finding), "problem", details))
+    items += [screen.Item(text, "warning", places(usages)) for text, usages in _warned(result)]
+    unread = [(_relative(path, root), reason) for path, reason in result.unparsed]
+    for name, reason in (*result.failed, *unread, *result.skipped):
+        items.append(screen.Item(f"not checked: {name}: {reason}", "note"))
+    for package, name in result.unsure:
+        items.append(screen.Item(f"not sure: {name} in {package}", "note"))
+    for name, low, high in result.checked:
+        items.append(screen.Item(f"checked {name} {low} .. {high}", "note"))
+    for item in items:
+        item.title = printable(item.title)
+        item.details = [printable(line) for line in item.details]
+    count = len(result.findings)
+    said = f"{count} problem{'s' * (count != 1)}" if count else "no problems found"
+    return screen.View(printable(f"depfloor: {title}: {said}"), items)
+
+
+def _around(usage: Usage) -> list[str]:
+    """The lines of code around it."""
+    if usage.cell:
+        return []
+    try:
+        lines = read_source(usage.path).decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    numbers = range(max(1, usage.line - 2), min(len(lines), usage.line + 2) + 1)
+    return [
+        f"  {'>' if n == usage.line else ' '} {n:4} {lines[n - 1].expandtabs(4)}" for n in numbers
+    ]
+
+
+def snippets(found: snippet.Report) -> str:
+    lines = []
+    for problem in found.problems:
+        similar = f"; did you mean {problem.similar}?" if problem.similar else ""
+        lines.append(f"line {problem.line}: {problem.text}{similar}")
+    lines += [f"warning: {text}" for text in found.warnings]
+    lines += [f"failed {name}: {reason}" for name, reason in found.failed]
+    if found.unsure:
+        shown = ", ".join(found.unsure[:5])
+        more = f" and {len(found.unsure) - 5} more" if len(found.unsure) > 5 else ""
+        lines.append(f"not sure about {shown}{more}")
+    if found.packages:
+        named = ", ".join(f"{p.package} {p.version}" for p in found.packages)
+        lines.append(f"looked at {named}")
+    count = len(found.problems)
+    said = f"{count} problem{'s' * (count != 1)} found" if count else "no made-up names found"
+    lines.append(f"{said}; {found.names} name{'s' * (found.names != 1)} checked")
+    return "\n".join(map(printable, lines))
+
+
+def snippets_as_json(found: snippet.Report) -> str:
+    content = {
+        "language": found.language,
+        "problems": [{**asdict(p), "similar": p.similar or None} for p in found.problems],
+        "warnings": found.warnings,
+        "unsure": found.unsure,
+        "failed": [{"name": n, "reason": r} for n, r in found.failed],
+        "packages": [
+            {
+                "import": p.imported,
+                "package": p.package,
+                "version": p.version,
+                "first_release": str(p.first) if p.first else None,
+            }
+            for p in found.packages
+        ],
+        "names": found.names,
     }
     return json.dumps(content, indent=2)
 
