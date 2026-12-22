@@ -1,7 +1,8 @@
 # Contributing
 
 Bug reports are as valuable as code. The most useful one is a **false positive**:
-depfloor reported a symbol that does exist in that release.
+depfloor reported a symbol that does exist in that release. Problems that it
+missed are useful, too: there is a form for each.
 
 ## Setup
 

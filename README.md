@@ -11,6 +11,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> &middot;
   <a href="#example">Example</a> &middot;
+  <a href="#why">Why not just…</a> &middot;
   <a href="#javascript">JavaScript</a> &middot;
   <a href="#rust">Rust</a> &middot;
   <a href="#ai">Coding agents</a> &middot;
@@ -26,6 +27,10 @@
 </code></pre>
 <p>To raise the lower bounds that are too low, in the files that declare them, add <code>--fix</code>.</p>
 <pre><code class="language-bash">uvx depfloor --fix
+</code></pre>
+<p>Just want to see it work? Try it on an example with a mistake in it:</p>
+<pre><code class="language-bash">git clone --depth 1 https://github.com/AbideInGod/depfloor
+uvx depfloor depfloor/examples/javascript
 </code></pre>
 <p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript or Rust.</p>
 <p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, or <code>Cargo.toml</code>.</p>
@@ -52,6 +57,37 @@ Raise these lower bounds, or guard the newer API:
 </code></pre>
 <p>The first release with one symbol may still lack other APIs the project uses. The suggested bounds account for the full scan.</p>
 </details>
+<a name="why"></a><h2>Why not just…</h2>
+<table>
+<thead>
+<tr>
+<th>Instead of depfloor</th>
+<th>What to know</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Run the tests on the oldest versions?</strong></td>
+<td>Do that if you can, for example with <code>uv run --resolution lowest-direct pytest</code>. It also finds changes in behavior, which depfloor does not. But the tests must reach the line that breaks, and the old releases must still install.</td>
+</tr>
+<tr>
+<td><strong>Ask an AI?</strong></td>
+<td>It may remember in which release something was added, or guess. depfloor reads the releases, and says when it is not sure. Agents can <a href="#ai">run it, too</a>.</td>
+</tr>
+<tr>
+<td><strong>Use a type checker?</strong></td>
+<td>It checks the versions that are installed. Install the oldest ones, and it finds missing names in packages with type hints.</td>
+</tr>
+<tr>
+<td><strong>Use Dependabot or Renovate?</strong></td>
+<td>They propose newer versions. They do not tell you whether the oldest one that you allow still works.</td>
+</tr>
+<tr>
+<td><strong>Use vermin?</strong></td>
+<td><a href="https://pypi.org/project/vermin/">vermin</a> finds the oldest Python version that your code needs, not the oldest dependencies.</td>
+</tr>
+</tbody>
+</table>
 <a name="what-it-checks"></a><h2>What it checks</h2>
 <p>depfloor checks modules, names, class members, keyword arguments, and the methods of objects it can follow, such as <code>client = httpx.Client()</code>. By default, it also looks for the release where each change happened.</p>
 <table>
@@ -119,6 +155,12 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
   rev: v0.4.1
   hooks:
     - id: depfloor
+</code></pre>
+</details>
+<details>
+<summary><strong>Show a badge</strong></summary>
+<p>If your project runs depfloor in CI, you can say so in its README: <a href="https://github.com/AbideInGod/depfloor"><img src="https://img.shields.io/badge/checked_with-depfloor-2a7f62" alt="checked with depfloor"></a></p>
+<pre><code class="language-markdown">[![checked with depfloor](https://img.shields.io/badge/checked_with-depfloor-2a7f62)](https://github.com/AbideInGod/depfloor)
 </code></pre>
 </details>
 <details>
@@ -229,36 +271,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 <li>Changes that affect only intermediate releases, unless you use <code>--between</code>.</li>
 </ul>
 </details>
-<details>
-<summary><strong>Testing with uv, type checkers and vermin</strong></summary>
-<table>
-<thead>
-<tr>
-<th>To check…</th>
-<th>Use</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>API availability in the oldest and newest allowed releases</td>
-<td><strong>depfloor</strong></td>
-</tr>
-<tr>
-<td>Runtime behavior on the oldest direct dependencies</td>
-<td><code>uv run --resolution lowest-direct pytest</code> if you use pytest and the releases still install</td>
-</tr>
-<tr>
-<td>Missing names in older packages with type hints</td>
-<td>A type checker with those versions installed</td>
-</tr>
-<tr>
-<td>The minimum Python version your code requires</td>
-<td><a href="https://pypi.org/project/vermin/">vermin</a></td>
-</tr>
-</tbody>
-</table>
-</details>
 <a name="contributing"></a><h2>Contributing</h2>
-<p>Found a false positive? A small code sample, the dependency range, and the output you expected make it easier to reproduce.</p>
-<p><a href="https://github.com/AbideInGod/depfloor/blob/main/CONTRIBUTING.md">Read the contributing guide</a> · <a href="https://github.com/AbideInGod/depfloor/issues">Report an issue</a></p>
+<p>Did depfloor report something wrong, or miss a problem? A small code sample, the dependency range, and the output you expected make it easier to reproduce.</p>
+<p><a href="https://github.com/AbideInGod/depfloor/blob/main/CONTRIBUTING.md">Read the contributing guide</a> · <a href="https://github.com/AbideInGod/depfloor/issues/new/choose">Report an issue</a></p>
 <p>Released under the <strong>MIT License</strong>.</p>

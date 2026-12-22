@@ -1,0 +1,34 @@
+name: Missed problem
+description: A version that you allow lacks something your code uses, but depfloor did not say so
+labels: [missed]
+body:
+  - type: input
+    attributes:
+      label: Package and range
+      description: As your project declares it
+      placeholder: react >=17.0.0
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Code
+      description: The import and the line that uses it
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What goes wrong
+      description: The version that breaks, and the error if you have it
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Output
+      description: What `depfloor --verbose` prints
+      render: text
+  - type: input
+    attributes:
+      label: depfloor version
+    validations:
+      required: true
