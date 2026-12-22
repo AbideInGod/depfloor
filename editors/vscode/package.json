@@ -1,7 +1,7 @@
 {
   "name": "depfloor",
   "displayName": "depfloor",
-  "description": "Shows the APIs you use that your declared dependency versions lack, in Python, JavaScript, PHP, Rust, Go, Java and C#",
+  "description": "Shows the APIs you use that your declared dependency versions lack, in Python, JavaScript, PHP, Rust, Go, Java, Kotlin, C#, Ruby and Dart",
   "version": "0.1.0",
   "publisher": "AbideInGod",
   "license": "MIT",
@@ -57,7 +57,7 @@
         },
         "depfloor.language": {
           "type": "string",
-          "enum": ["auto", "python", "javascript", "php", "rust", "go", "java", "csharp"],
+          "enum": ["auto", "python", "javascript", "php", "rust", "go", "java", "csharp", "ruby", "dart"],
           "default": "auto",
           "scope": "resource",
           "description": "What to check if a directory has several kinds of projects."

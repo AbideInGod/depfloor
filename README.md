@@ -36,6 +36,7 @@
 <p>About to upgrade something? See what in your code would break, before you do it.</p>
 <pre><code class="language-bash">uvx depfloor@latest upgrade pydantic
 </code></pre>
+<p>Or try it <a href="https://abideingod.github.io/depfloor/">in your browser</a>, without installing anything: paste some Python, JavaScript, TypeScript, Go or C# and its dependencies. Your code stays in the browser; only the names and versions of the packages go to their registries.</p>
 <p>Just want to see it work? Try it on an example with a mistake in it:</p>
 <pre><code class="language-bash">git clone --depth 1 https://github.com/AbideInGod/depfloor
 uvx depfloor depfloor/examples/javascript

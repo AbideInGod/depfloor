@@ -28,6 +28,7 @@ classifiers = [
 ]
 
 [project.urls]
+Homepage = "https://abideingod.github.io/depfloor/"
 Documentation = "https://github.com/AbideInGod/depfloor#readme"
 Repository = "https://github.com/AbideInGod/depfloor"
 Issues = "https://github.com/AbideInGod/depfloor/issues"

@@ -5,16 +5,16 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const TOOL_VERSION = "0.7.1";
+const TOOL_VERSION = "0.8.0";
 const WINDOWS = process.platform === "win32";
 
 const MANIFESTS = [
   ...["pyproject.toml", "setup.py", "setup.cfg", "package.json", "composer.json", "Cargo.toml"],
-  ...["go.mod", "pom.xml", "build.gradle", "build.gradle.kts"],
+  ...["go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "pubspec.yaml"],
 ];
-const PROJECT_FILE = /\.(csproj|slnx?|lols?|ws)$/i;
+const PROJECT_FILE = /\.(csproj|gemspec|slnx?|lols?|ws)$/i;
 const RELEVANT =
-  /\.(pyi?|[cm]?[jt]sx?|php|rs|go|java|cs|csproj|props|slnx?|gradle|gradle\.kts|versions\.toml|lols?|ws)$/i;
+  /\.(pyi?|[cm]?[jt]sx?|php|rs|go|java|kt|rb|gemspec|dart|cs|csproj|props|slnx?|gradle|gradle\.kts|versions\.toml|lols?|ws)$/i;
 const ALSO_RELEVANT = new Set([...MANIFESTS, "gradle.properties"]);
 const NOT_OURS = new Set(["node_modules", ".venv", "venv", ".git", "__pycache__"]);
 
