@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..usage import IGNORE_COMMENT, Usage
@@ -24,6 +24,7 @@ class _Binding:
 
     symbol: JsSymbol
     is_module: bool
+    is_checked: bool = False  # by the import statement, so that only options are left
 
 
 def find_usages(path: Path) -> list[Usage]:
@@ -73,8 +74,8 @@ class _Finder:
         guarded |= any(a <= index <= b for a, b in (*self.tries, *self.versions))
         self.usages.append(Usage(symbol, self.path, line, column, guarded))
 
-    def _bind(self, name: str, symbol: JsSymbol, is_module: bool) -> None:
-        binding = _Binding(symbol, is_module)
+    def _bind(self, name: str, symbol: JsSymbol, is_module: bool, is_checked: bool = False) -> None:
+        binding = _Binding(symbol, is_module, is_checked)
         if self.bindings.setdefault(name, binding) != binding:
             self.ambiguous.add(name)  # Different things in different functions.
 
@@ -147,6 +148,8 @@ class _Finder:
             self._bind(namespace, JsSymbol(specifier), True)
         if braces >= 0:
             self._named(specifier, braces)
+            for name, local, _ in names_in_braces(self.tokens, braces):
+                self._bind(local, JsSymbol(specifier, name), False, True)
 
     def _named(self, specifier: str, braces: int) -> None:
         end = closing(self.tokens, braces)
@@ -252,7 +255,31 @@ class _Finder:
             elif any(a < index < b for a, b in self.conditions):
                 checked.add(attribute)  # if (isFunction(lib.g))
         for symbol, index in used:
-            self._record(symbol, index, symbol.name in checked)
+            guarded = symbol.name in checked
+            if not binding.is_checked:
+                self._record(symbol, index, guarded)
+            if self.texts[index + 1] == "(" and symbol.name and not symbol.of_default:
+                self._options(symbol, index + 1, guarded)
+
+    def _options(self, symbol: JsSymbol, start: int, guarded: bool) -> None:
+        """Record the keys of objects that are written out in the arguments."""
+        end = closing(self.tokens, start)
+        position = 0
+        index = start + 1
+        while index < end:
+            text = self.texts[index]
+            is_whole = self.texts[index - 1] in ("(", ",")
+            if text == ",":
+                position += 1
+            elif text in ("(", "[", "{"):
+                last = closing(self.tokens, index)
+                if text == "{" and is_whole and self.texts[last + 1] in (",", ")"):
+                    names = {name for name, _, _ in names_in_braces(self.tokens, index)}
+                    for name in sorted(names):
+                        option = replace(symbol, keyword=name, position=position)
+                        self._record(option, index, guarded)
+                index = last
+            index += 1
 
     def _is_element(self, index: int) -> bool:
         """Whether this is ``<name`` in JSX, and not ``Array<name>``."""

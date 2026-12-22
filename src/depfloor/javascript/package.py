@@ -11,12 +11,13 @@ import json
 import posixpath
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..api import State
 from .commonjs import read_commonjs
 from .holders import changes, changes_unnamed
+from .options import Functions
 from .tokens import Tokens, closing, names_in_braces, tokenize
 
 SCRIPTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts")
@@ -75,14 +76,16 @@ class JsSymbol:
     specifier: str
     name: str | None = None
     of_default: bool = False  # a member of what `import x from "..."` gives
-    keyword: None = None
+    keyword: str | None = None  # an option in the object that is given to the function
+    position: int = 0  # of that object in the arguments
 
     @property
     def path(self) -> tuple[str, ...]:
         return (self.specifier, self.name) if self.name else (self.specifier,)
 
     def __str__(self) -> str:
-        return ".".join(self.path)
+        path = ".".join(self.path)
+        return f"{path}({{ {self.keyword} }})" if self.keyword else path
 
 
 def package_name(specifier: str) -> str:
@@ -144,9 +147,24 @@ class JsPackage:
 
     def state(self, symbol: JsSymbol) -> State:
         try:
+            if symbol.keyword:
+                return self._option(symbol, symbol.keyword)
             return self._state(symbol)
         except RecursionError:
             return State.UNKNOWN
+
+    def _option(self, symbol: JsSymbol, option: str) -> State:
+        state = self._state(replace(symbol, keyword=None, position=0))
+        if state is not State.EXISTS or symbol.name is None or symbol.of_default:
+            return state if state is State.MISSING else State.UNKNOWN
+        entries = self._entries(symbol.specifier[len(package_name(symbol.specifier)) + 1 :])[1]
+        functions = Functions(
+            self._tokenize,
+            lambda path, target: self._resolve(_join(path, target)),
+            lambda path: self._file(path).stars,
+        )
+        found = {functions.state(e, symbol.name, symbol.position, option) for e in entries}
+        return found.pop() if len(found) == 1 else State.UNKNOWN
 
     def _state(self, symbol: JsSymbol, depth: int = 0) -> State:
         subpath = symbol.specifier[len(package_name(symbol.specifier)) + 1 :]

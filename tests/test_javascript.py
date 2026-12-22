@@ -583,3 +583,83 @@ def test_old_releases_have_only_a_sha1():
     assert registry_module._tarball(item, base) == Tarball(
         "https://registry.npmjs.org/x.tgz", "sha1", "a" * 40
     )
+
+
+def option(source: str, name: str = "a", position: int = 0, **files: str) -> str:
+    found = package({"index.js": source, **{f"{k}.js": v for k, v in files.items()}})
+    return found.state(JsSymbol("lib", "f", keyword=name, position=position)).value
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "export function f({ a, b: c = 1 }) {}",
+        "export function f({ a, b } = {}) {}",
+        "export const f = async ({ a, b }) => a;",
+        "export const f = (o) => o.a + o.b;",
+        "export const f = o => { const { a, b } = o; };",
+        "function g(o) { if (!o) return; if (o && o.a) o.b(); }\nexport { g as f };",
+        "exports.f = f;\nfunction f(o) { if (o) return o.a || o.b; }",
+        "exports.f = void 0; const f = function (o) { return o.a + o?.b; }; exports.f = f;",
+        "module.exports = { f({ a }) {}, f: ({ a, b }) => 1 }".replace("f({ a }) {}, ", ""),
+        "Object.defineProperty(exports, 'f', { get: function () { return g; } });"
+        "function g({ a, b }) {}",
+        "export class f { x = 1; constructor(o) { this.a = o.a; this.b = o.b; } }",
+        "export function f(o) { return g(1, o); } function g(x, { a, b }) {}",
+    ],
+)
+def test_options_that_a_function_reads(source):
+    assert (option(source, "a"), option(source, "q")) == ("exists", "missing")
+
+
+def test_options_of_functions_in_other_files():
+    other = "export function g({ a }) {}"
+    for source in (
+        "export { g as f } from './other.js';",
+        "import { g } from './other.js'; export const f = g;",
+        "import { g } from './other.js'; export function f(o) { g(o); }",
+    ):
+        assert option(source, "a", other=other) == "exists"
+        assert option(source, "q", other=other) == "missing"
+    stars = "export * from './other.js';"
+    assert option(stars, "q", other="export function f({ a }) {}") == "missing"
+    assert option("export function f(x, { a }) {}", "q", position=1) == "missing"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "export function f({ a, ...rest }) {}",
+        "export function f({ a, [k]: b }) {}",
+        "export function f(o) { send(o); }",
+        "export function f(o) { this.o = o; }",
+        "export function f(o) { return { ...o }; }",
+        "export function f(o) { return o[k]; }",
+        "export function f(o) { return !o['q']; }",
+        "export function f(o) { o = defaults(o); return o.a; }",
+        "export function f(o) { return () => o; }",
+        "export function f(o) { return arguments[0].q; }",
+        "export function f({ a }) { return arguments[0].q; }",
+        "export function f(...o) { return o.a; }",
+        "export function f() { }",
+        "export const f = wrap(({ a }) => 1);",
+        "export let f = ({ a }) => 1; f = other;",
+        "export class f extends Base {}",
+        "export function f(o) { f(o); }",
+        "export function f(o) { for (const k in o) x(k); }",
+        "export function f(o) { const p = o; return p.q; }",
+        "export function f(o) { return o || {}; }",
+    ],
+)
+def test_options_that_are_uncertain(source):
+    assert option(source, "q") == "unknown"
+
+
+def test_new_options_are_found(project, monkeypatch, capsys):
+    root = project("import { f } from 'lib';\nf('x', { a: 1, b });\nf({ b })")
+    releases = {
+        "1.0.0": {"index.mjs": "export function f(x, { a }) {}"},
+        "1.1.0": {"index.mjs": "export function f(x, { a, b }) {}"},
+    }
+    monkeypatch.setattr(cli, "Registry", lambda url: FakeRegistry({"lib": releases}))
+    assert found(root, capsys) == ["lib.f({ b }) 1.1.0"]
