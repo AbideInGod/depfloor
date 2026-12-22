@@ -19,6 +19,10 @@ from .csharp import check as csharp_check
 from .csharp import project as csharp_project
 from .csharp.registry import DEFAULT_REGISTRY as DEFAULT_NUGET
 from .csharp.registry import NugetRegistry
+from .dart import check as dart_check
+from .dart import project as dart_project
+from .dart.registry import DEFAULT_REGISTRY as DEFAULT_PUB
+from .dart.registry import PubRegistry
 from .fix import fix
 from .golang import check as go_check
 from .golang import project as go_project
@@ -73,7 +77,7 @@ class NoSourcesError(ProjectError):
     pass
 
 
-PACKAGED = ("python", "javascript", "rust", "php", "go", "java", "csharp", "ruby")
+PACKAGED = ("python", "javascript", "rust", "php", "go", "java", "csharp", "ruby", "dart")
 JAVA = ("pom.xml", "build.gradle", "build.gradle.kts")
 
 
@@ -256,7 +260,7 @@ def _language(root: Path) -> str:
         # Without dependencies of its own, it may only configure tools.
         content = read_pyproject(root)
         has_project = "project" in content or "poetry" in table(content, "tool")
-        manifests = ("package.json", "Cargo.toml", "composer.json", "go.mod", *JAVA)
+        manifests = ("package.json", "Cargo.toml", "composer.json", "go.mod", "pubspec.yaml", *JAVA)
         others = any((root / name).is_file() for name in manifests)
         if has_project or not (others or ruby_project.is_project(root)):
             return "python"
@@ -273,6 +277,8 @@ def _language(root: Path) -> str:
         return "javascript"
     if (root / "Cargo.toml").is_file():
         return "rust"
+    if (root / "pubspec.yaml").is_file():
+        return "dart"
     if ruby_project.is_project(root):
         return "ruby"
     if any(root.glob("*.sln")) or any(root.glob("*.slnx")):
@@ -289,7 +295,7 @@ PROGRAMS = {
 }
 MANIFESTS = (
     *("pyproject.toml", "setup.py", "setup.cfg", "package.json", "composer.json", "Cargo.toml"),
-    *("go.mod", *JAVA, "Gemfile"),
+    *("go.mod", *JAVA, "Gemfile", "pubspec.yaml"),
 )
 
 
@@ -306,7 +312,7 @@ def _languages(root: Path) -> list[str]:
             found.append("python")
     for name, language in (
         ("package.json", "javascript"), ("composer.json", "php"), ("Cargo.toml", "rust"),
-        ("go.mod", "go"),
+        ("go.mod", "go"), ("pubspec.yaml", "dart"),
     ):  # fmt: skip
         if (root / name).is_file():
             found.append(language)
@@ -425,6 +431,14 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
             raise NoSourcesError("no .rb files found in lib, app, config, exe or bin")
         rubygems = GemRegistry(args.index_url or DEFAULT_RUBYGEMS)
         return ruby_check.check(gems, rubygems, locate, args.between, upgrade)
+    if language == "dart":
+        if args.fix:
+            raise ProjectError("--fix cannot change a pubspec.yaml yet")
+        dart = dart_project.load_project(root)
+        if not dart.sources:
+            raise NoSourcesError("no .dart files found in lib or bin")
+        pub = PubRegistry(args.index_url or DEFAULT_PUB)
+        return dart_check.check(dart, pub, locate, args.between, upgrade)
     if language == "go":
         module = go_project.load_project(root)
         _refuse_ranges(args)

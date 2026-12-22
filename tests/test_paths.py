@@ -74,6 +74,7 @@ def test_no_other_computer_is_asked(tmp_path, monkeypatch, capsys, kind):
         (["Gemfile", "package.json"], "javascript"),
         (["Gemfile", "pyproject.toml"], "ruby"),
         (["Gemfile"], "ruby"),
+        (["Gemfile", "pubspec.yaml"], "dart"),
     ],
 )
 def test_which_language(tmp_path, files, expected):
@@ -93,7 +94,7 @@ def test_a_directory_without_a_project(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    "language", ["python", "javascript", "php", "rust", "go", "java", "csharp", "ruby"]
+    "language", ["python", "javascript", "php", "rust", "go", "java", "csharp", "ruby", "dart"]
 )
 def test_the_examples_are_recognized(language):
     example = Path(__file__).parent.parent / "examples" / language

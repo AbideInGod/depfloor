@@ -1,6 +1,6 @@
 ---
 name: depfloor
-description: Check that code works with the oldest and newest dependency versions a project allows. Use before upgrading a dependency, after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript, PHP, Rust, Go, Java or C# project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
+description: Check that code works with the oldest and newest dependency versions a project allows. Use before upgrading a dependency, after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin or C# project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
 ---
 
 # depfloor

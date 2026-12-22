@@ -147,6 +147,13 @@ def test_a_workspace_can_have_its_own_copy(tmp_path):
         assert read_lock(tmp_path / "packages" / name, "javascript")[1] == {"lib": [version]}
 
 
+def test_the_lock_file_of_dart(tmp_path):
+    text = 'packages:\n  lib:\n    dependency: "direct main"\n    source: hosted\n'
+    text += '    version: "1.2.0"\n'
+    (tmp_path / "pubspec.lock").write_text(text)
+    assert read_lock(tmp_path, "dart") == ("pubspec.lock", {"lib": ["1.2.0"]})
+
+
 def test_only_lock_files_of_the_language_count(tmp_path):
     lock(tmp_path, "1.0")
     assert read_lock(tmp_path, "javascript") == ("", {})

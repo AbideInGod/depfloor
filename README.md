@@ -1,11 +1,11 @@
 <h1 align="center">depfloor</h1>
 
-<p align="center"><strong>Find the APIs that your dependency versions don't support, in eight languages.</strong></p>
+<p align="center"><strong>Find the APIs that your dependency versions don't support, in eleven languages.</strong></p>
 
 <p align="center"><img src="https://raw.githubusercontent.com/AbideInGod/depfloor/main/docs/demo.gif" alt="A terminal: depfloor finds two APIs that are newer than the declared versions, and uvx depfloor --fix raises them" width="820"></p>
 
 <p align="center">
-  <code>Python</code> &nbsp; <code>JavaScript</code> &nbsp; <code>TypeScript</code> &nbsp; <code>PHP</code> &nbsp; <code>Rust</code> &nbsp; <code>Go</code> &nbsp; <code>Java</code> &nbsp; <code>C#</code> &nbsp; <code>Kotlin</code> &nbsp; <code>Ruby</code> &nbsp; <code>Static analysis</code> &nbsp; <code>MIT</code>
+  <code>Python</code> &nbsp; <code>JavaScript</code> &nbsp; <code>TypeScript</code> &nbsp; <code>PHP</code> &nbsp; <code>Rust</code> &nbsp; <code>Go</code> &nbsp; <code>Java</code> &nbsp; <code>C#</code> &nbsp; <code>Kotlin</code> &nbsp; <code>Ruby</code> &nbsp; <code>Dart</code> &nbsp; <code>Static analysis</code> &nbsp; <code>MIT</code>
 </p>
 
 <p align="center">
@@ -17,6 +17,7 @@
   <a href="#php">PHP</a> &middot;
   <a href="#ruby">Ruby</a> &middot;
   <a href="#rust">Rust</a> &middot;
+  <a href="#dart">Dart</a> &middot;
   <a href="#upgrades">Go, Java and C#</a> &middot;
   <a href="#ai">Coding agents</a> &middot;
   <a href="#configuration">Configuration</a> &middot;
@@ -41,11 +42,12 @@ uvx depfloor depfloor/examples/javascript
 uvx depfloor depfloor/examples/php
 uvx depfloor depfloor/examples/ruby
 uvx depfloor depfloor/examples/rust
+uvx depfloor depfloor/examples/dart
 uvx depfloor depfloor/examples/go
 uvx depfloor depfloor/examples/java
 uvx depfloor depfloor/examples/csharp
 </code></pre>
-<p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP, Ruby, Rust, Go, Java, Kotlin or C#.</p>
+<p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin or C#.</p>
 <p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, <code>composer.json</code>, <code>Cargo.toml</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, or a <code>.csproj</code> file.</p>
 <a name="example"></a><h2>Example</h2>
 <p>Litestar 2.25.0 declared <code>anyio&gt;=3</code> but imported <code>anyio.Path</code>. Tests on the latest AnyIO can pass while users on 3.0.0 get an import error. Here is one of the 32 findings from that scan.</p>
@@ -161,6 +163,12 @@ httpx.get(proxy=) was added in 0.26.0 (0.25.2 does not have it); httpx 0.29.0 ha
     src/context.rs:597:20
 </code></pre>
 <p>Cargo picks the newest version by default, so this only hurts users whose <code>Cargo.lock</code> has an older one. In a workspace, run depfloor in the directory of each crate. It does not check method calls such as <code>x.method()</code>, features, or signatures.</p>
+<a name="dart"></a><h2>Dart and Flutter</h2>
+<p>In a directory with a <code>pubspec.yaml</code>, depfloor checks what you use from pub.dev packages: libraries, top-level names, static members, named constructors, enum values, and named arguments if it knows the parameters. The example in <code>examples/dart</code> declares <code>http: ^1.0.0</code>:</p>
+<pre><code class="language-text">AbortableRequest of package:http/http.dart does not exist in http 1.0.0, which `^1.0.0` allows; added in 1.5.0
+    lib/example.dart:4:24
+</code></pre>
+<p>It reads <code>dependencies</code> and the code in <code>lib</code> and <code>bin</code>, and leaves out releases that your Dart SDK cannot use. It does not check method calls such as <code>x.method()</code>, Flutter itself, generated files, or packages from Git, paths and other servers. <code>--fix</code> does not change <code>pubspec.yaml</code> yet. To configure it, add <code>depfloor:</code> with <code>ignore</code>, <code>source</code> or <code>exclude</code> to <code>pubspec.yaml</code>.</p>
 <a name="upgrades"></a><h2>Go, Java and C#</h2>
 <p>The tools of these languages install the version that you name, not the newest, so you notice yourself if it is too low. There, depfloor checks upgrades instead: is what you use still in the newest release of the same major version? You can get that release without asking for it, when another dependency needs it. <code>examples/go</code> uses tablewriter 0.0.5:</p>
 <pre><code class="language-text">github.com/olekukonko/tablewriter.ALIGN_LEFT no longer exists in github.com/olekukonko/tablewriter v1.1.5; you use v0.0.5; removed in v1.0.0

@@ -12,6 +12,7 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
+from .dart.pubspec import locked_versions
 from .files import read_inside
 from .metadata import ProjectError
 from .php.version import STABLE
@@ -24,6 +25,7 @@ LOCKS = {
     "rust": TOML_LOCKS[3:],
     "javascript": ("package-lock.json", "npm-shrinkwrap.json"),
     "php": ("composer.lock",),
+    "dart": ("pubspec.lock",),
 }
 REQUEST = re.compile(r"(@?[^@=\s]+)(?:(?:@|==)([^@=\s]+))?")
 
@@ -150,7 +152,10 @@ def read_lock(root: Path, language: str) -> tuple[str, dict[str, list[str]]]:
                 continue
             try:
                 text = read_inside(folder, name, MAX_LOCK).decode("utf-8")
-                content = tomllib.loads(text) if name in TOML_LOCKS else json.loads(text)
+                if name == "pubspec.lock":
+                    content: Any = locked_versions(text)
+                else:
+                    content = tomllib.loads(text) if name in TOML_LOCKS else json.loads(text)
             except OSError as exc:
                 raise ProjectError(str(exc.strerror or exc)) from exc
             except (ValueError, RecursionError) as exc:
@@ -168,6 +173,10 @@ def _locked(name: str, content: Any, inner: str) -> dict[str, list[str]]:
             found.setdefault(canonical(package), []).append(version)
 
     if not isinstance(content, dict):
+        return found
+    if name == "pubspec.lock":
+        for package, version in content.items():
+            add(package, version)
         return found
     if name in TOML_LOCKS:
         entries = content.get("package")

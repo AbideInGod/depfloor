@@ -199,6 +199,7 @@ GUIDE: list[tuple[str, str, str, list[str]]] = [
     ("php", "PHP", "Check what you use from Composer packages.", ["php"]),
     ("ruby", "Ruby", "Check what you use from gems.", ["ruby"]),
     ("rust", "Rust", "Check the paths that you use from crates.", ["rust"]),
+    ("dart", "Dart and Flutter", "Check what you use from pub.dev packages.", ["dart"]),
     ("go-java-csharp", "Go, Java and C#",
      "Check whether the newest release still has what you use.", ["upgrades"]),
     ("github-action", "GitHub Action", "Show findings on pull requests.",
@@ -578,8 +579,8 @@ your range allows, gets an import error.</p>
 imports or runs your project or its dependencies. A clean result
 <a href="guide/accuracy/">is not a guarantee</a>.</p></div></div></div>
 <div class="band"><h2>Languages and guide</h2>
-<p>Python, JavaScript, TypeScript, PHP, Rust, Go, Java and C#. PHP, Rust and Java only work on
-your computer, as their registries do not let web pages read them.</p>
+<p>Python, JavaScript, TypeScript, PHP, Ruby, Rust, Dart, Go, Java, Kotlin and C#. The
+playground has Python, JavaScript, TypeScript, Go and C#; the others work on your computer.</p>
 <ul class="links">{guide_links}</ul></div>
 <div class="band"><h2>In which version was it added?</h2>
 <p>The first release with a name, for some popular packages:</p>
@@ -587,8 +588,9 @@ your computer, as their registries do not let web pages read them.</p>
     site.page(
         "",
         "depfloor: check your code against the oldest dependency versions it allows",
-        "Find the APIs that your dependency versions lack, in Python, JavaScript, TypeScript, PHP,"
-        " Rust, Go, Java and C#. Try it in the browser, without installing anything.",
+        "Find the APIs that your dependency versions lack, in Python, JavaScript, TypeScript,"
+        " PHP, Ruby, Rust, Dart, Go, Java, Kotlin and C#."
+        " Try it in the browser, without installing anything.",
         body,
         policy=PLAYGROUND,
         scripts='<script src="static/play.js"></script>\n',
