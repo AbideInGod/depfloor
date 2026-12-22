@@ -1,7 +1,8 @@
 """Model what an npm package exports by reading its files, never running them.
 
 ``MISSING`` is only given if the package is made of ES modules that were read
-completely, or if the name does not occur anywhere in it, not even in a comment.
+completely, if nothing can add to what its CommonJS modules export, or if the name does
+not occur anywhere in it, not even in a comment.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from typing import Any
 
 from ..api import State
 from .commonjs import read_commonjs
+from .holders import changes, changes_unnamed
 from .tokens import Tokens, closing, names_in_braces, tokenize
 
 SCRIPTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts")
@@ -35,6 +37,7 @@ INHERITED = {
 }  # fmt: skip
 MAX_FOLLOWED = 5_000
 MAX_FOREIGN = 50
+MAX_TOKENIZED = 16 * 1024 * 1024  # of source, to see who changes a module
 MAX_DEPTH = 3  # packages that pass on names of other packages
 
 # Ways to pass on everything that another package exports.
@@ -54,6 +57,13 @@ COMPOSED_NAMES = re.compile(
     | exports\s*=\s*new\s+Proxy""",
     re.VERBOSE,
 )
+# Ways to get a module without its name, or all of them.
+UNNAMED = re.compile(
+    rb"""\brequire\(\s*[^"'\s)] | \bimport\(\s*[^"'\s)] | require\.(?:cache|context|main)
+    | module\.(?:parent|children|constructor) | createRequire | _load\b""",
+    re.VERBOSE,
+)
+PATHS = re.compile(rb"""["'](\.{1,2}(?:/[^"'\n]*)?)["']""")
 # In bundles, "exports" may belong to a module inside.
 BUNDLED = re.compile(rb"__webpack_require__|__commonJS|parcelRequire|_dereq_")
 
@@ -88,6 +98,8 @@ class _File:
     names: set[str] = field(default_factory=set)
     stars: list[str] = field(default_factory=list)
     foreign: set[str] = field(default_factory=set)  # packages in `stars`
+    unsure: set[str] = field(default_factory=set)
+    annotated: bool = False
     complete: bool = True
     is_module: bool = False
 
@@ -116,6 +128,10 @@ class JsPackage:
         } - {str(self.manifest.get("name"))}
         self._foreign_states: dict[tuple[str, str, int], State] = {}
         self._mentions: dict[tuple[str, int], bool] = {}
+        self._tokens: dict[str, Tokens] = {}
+        self._tokenized = 0
+        self._users: dict[str, set[str]] | None = None
+        self._changed: dict[str, bool] = {}
 
     def _manifest(self, path: str) -> dict[str, Any]:
         try:
@@ -152,7 +168,9 @@ class JsPackage:
             # Some builds of a package may lack what others have.
             lacking = (f.complete and not f.foreign and symbol.name not in f.names for f in found)
             return State.UNKNOWN if any(lacking) else State.EXISTS
-        if symbol.name in INHERITED and any(not f.complete for f in found):
+        if any(symbol.name in file.unsure for file in found):
+            return State.UNKNOWN
+        if symbol.name in INHERITED and any(not f.is_module for f in found):
             return State.UNKNOWN
         foreign = {f for file in found for f in file.foreign}
         if len(foreign) > MAX_FOREIGN:
@@ -265,7 +283,10 @@ class JsPackage:
                 break
             file = self._file(path)
             found.names |= file.names - {"default"} if starred else file.names
+            found.unsure |= file.unsure
             found.complete &= file.complete
+            if not file.is_module and not file.annotated and found.complete:
+                found.complete = not self._is_changed(path)
             for star in file.stars:
                 target = None
                 if star.startswith("."):
@@ -279,6 +300,60 @@ class JsPackage:
                     found.foreign.add(star)
         return found
 
+    def _is_changed(self, path: str) -> bool:
+        """Whether another file may add to what a CommonJS module exports."""
+        if path not in self._changed:
+            users = self._find_users()
+            self._changed[path] = users is None or any(
+                self._may_change(user, path) for user in users.get(path, ())
+            )
+        return self._changed[path]
+
+    def _find_users(self) -> dict[str, set[str]] | None:
+        """Which files load each file, or None if that cannot be told."""
+        if self._users is None:
+            self._users = {}
+            for path, data in self.files.items():
+                if not path.endswith(SCRIPTS) or path.endswith(TYPES):
+                    continue
+                unnamed = data is not None and UNNAMED.search(data)
+                if data is None or (unnamed and self._changes_unnamed(path)):
+                    self._users = {"": set()}
+                    break
+                for found in PATHS.finditer(data):
+                    target = self._resolve(_join(path, found[1].decode("utf-8", "replace")))
+                    if target:
+                        self._users.setdefault(target, set()).add(path)
+        return None if "" in self._users else self._users
+
+    def _tokenize(self, path: str) -> Tokens | None:
+        """The tokens of a file, or None if they are not reliable or it would take too long."""
+        if path not in self._tokens:
+            data = self.files[path] or b""
+            self._tokenized += len(data)
+            if self._tokenized > MAX_TOKENIZED:
+                return None
+            self._tokens[path] = tokenize(data.decode("utf-8", "replace"))
+        tokens = self._tokens[path]
+        return tokens if tokens.reliable else None
+
+    def _changes_unnamed(self, path: str) -> bool:
+        tokens = self._tokenize(path)
+        return tokens is None or changes_unnamed(tokens)
+
+    def _may_change(self, user: str, path: str) -> bool:
+        is_default = b"__esModule" not in (self.files[path] or b"")
+        if not is_default and b"__esModule" in (self.files[user] or b""):
+            return False  # Both were ES modules, which cannot change each other.
+        tokens = self._tokenize(user)
+        return tokens is None or any(
+            token.kind == "string"
+            and token.value.startswith(".")
+            and self._resolve(_join(user, token.value)) == path
+            and changes(tokens, index, is_default)
+            for index, token in enumerate(tokens)
+        )
+
     def _file(self, path: str) -> _File:
         if path not in self._read:
             data = self.files.get(path)
@@ -287,6 +362,10 @@ class JsPackage:
             else:
                 self._read[path] = _read_exports(data)
         return self._read[path]
+
+
+def _join(path: str, target: str) -> str:
+    return posixpath.join(posixpath.dirname(path), target)
 
 
 def _select(exports: Any, subpath: str) -> Any:
@@ -352,7 +431,9 @@ def _read_exports(data: bytes) -> _File:
         found = read_commonjs(tokens, bool(BUNDLED.search(data)))
         file.names = found.names
         file.stars = found.stars
+        file.unsure = found.unsure
         file.complete = found.complete
+        file.annotated = found.annotated
     return file
 
 

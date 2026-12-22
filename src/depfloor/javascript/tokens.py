@@ -47,6 +47,13 @@ class Tokens(list[Token]):
 
     # Whether the file was surely split in the right places.
     reliable = True
+    source = ""
+
+    def on_new_line(self, index: int) -> bool:
+        """Whether a line break comes before a token."""
+        before = self[index - 1]
+        end = before.position + len(before.text)
+        return "\n" in self.source[end : self[index].position]
 
     @cached_property
     def pairs(self) -> dict[int, int]:
@@ -60,9 +67,14 @@ class Tokens(list[Token]):
                 found[opened.pop()] = index
         return found
 
+    @cached_property
+    def opening(self) -> dict[int, int]:
+        return {end: start for start, end in self.pairs.items()}
+
 
 def tokenize(source: str) -> Tokens:
     tokens = Tokens()
+    tokens.source = source
     position = 0
     unclosed: dict[str, int] = {}  # quotes that begin no string before this position
     attempts = line_end = 0

@@ -199,6 +199,88 @@ def test_members_that_another_file_may_add():
     assert states(package(files), "b", "c") == "eu"
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "exports.a = 1;",
+        "Object.defineProperty(exports, '__esModule', { value: true }); exports.a = b.c;",
+        "exports = module.exports = f; function f() {} f.a = 1; exports.b = f.a;",
+        "var f = module.exports = function () {}; f.a = 1; f();",
+        "module.exports = { a, ...require('./other.js') };",
+        "const lib = require('./other.js'); exports.a = lib.x; lib.y(); (0, lib.z)();",
+        "var lib = _interopRequireDefault(require('./other.js')); exports.a = lib.default.x;",
+        "var __assign = (this && this.__assign) || 1; exports.a = 1; function g() { this.x = 1; }",
+        "_export(exports, { a: function () { return a; } });",
+        "Object.defineProperty(exports, Symbol.toStringTag, { value: 1 }); exports.a = 1;",
+        "const lib = exports; lib.a = 1;",
+        "module.exports = f\nf.a = 1\nfunction f() {}",
+        "module.exports = async (x) => x; module.exports.a = 1;",
+        "module.exports = f; f.a = 1; f.default = f; function f() {}",
+        "exports.a = 1; const s = 'x' + '.'; const p = require(name); p.x(); require(other);",
+        "(function (global, factory) { typeof exports === 'object' ? factory(exports) : 0; })"
+        "(this, (function (exports) { exports.a = 1; }));",
+    ],
+)
+def test_nothing_else_can_add_to_these_commonjs_modules(source):
+    files = {"index.js": source + " // q", "other.js": "exports.z = 1;"}
+    assert states(package(files), "a", "q") == "em"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "exports[k] = 1;",
+        "helper(exports);",
+        "this.q = 1;",
+        "(() => { this.q = 1; })();",
+        "eval('exports.' + n + ' = 1');",
+        "var f = module.exports = function () {}; merge(f, x);",
+        "var f = module.exports = function () {}; var g = f; g[k] = 1;",
+        "x.f = module.exports = {}; x.f[k] = 1;",
+        "module.exports = class extends Base {};",
+        "module.exports = exports.b;",
+        "module.exports = { ...x };",
+        "const f = {}; [f.b, f[k]] = x; module.exports = f;",
+        "for (exports[k] of x) {}",
+        "module.exports = make();",
+        "module.exports = new Lib();",
+        "const f = make(); module.exports = f;",
+        "const f = {}; Object.assign(f, x); module.exports = f;",
+        "const { exports: e } = module; e[k] = 1;",
+        "require(name)[k] = 1;",
+        "const p = require(name); p[k] = 1;",
+        "const lib = exports; lib[k] = 1;",
+        "const f = {}; module.exports = f || g; g[k] = 1; const g = make();",
+        "module.exports = f\n(g)",
+        "require.cache[k].exports[n] = 1;",
+        "module.parent.exports[n] = 1;",
+    ],
+)
+def test_something_may_add_to_these_commonjs_modules(source):
+    source = "exports.a = 1; " + source + " // q"
+    assert states(package({"index.js": source}), "q") == "u"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const lib = require('./index.js'); lib[k] = 1;",
+        "const lib = require('./index'); add(lib);",
+        "require('.')[k] = 1;",
+        "add(require('./index.js'));",
+        "const lib = _interopRequireDefault(require('./')); lib.default[k] = 1;",
+        "import lib from './index.js'; lib[k] = 1;",
+        "import { default as lib } from './index.js'; add(lib);",
+        "import * as all from './index.js'; add(all.default);",
+        "exports.lib = require('./index.js');",
+        "const x = { lib: require('./index.js') }; x.lib[k] = 1;",
+    ],
+)
+def test_other_files_may_add_to_a_commonjs_module(source):
+    files = {"index.js": "exports.a = 1; // q", "other.js": source}
+    assert states(package(files), "a", "q") == "eu"
+
+
 def test_an_object_behind_other_variables():
     # This is how React 16 was built.
     source = """var React = { a: f }; React.b = 1;
@@ -206,7 +288,7 @@ def test_an_object_behind_other_variables():
         var React$3 = (React$2 && React) || React$2;
         var react = React$3.default || React$3;
         module.exports = react; var c;"""
-    assert states(package({"index.js": source}), "a", "b", "c") == "eeu"
+    assert states(package({"index.js": source}), "a", "b", "c") == "eem"
     source = "var o = { a: 1 }; var x = make(o) || o.p; module.exports = x;"
     assert states(package({"index.js": source}), "a") == "u"
 
