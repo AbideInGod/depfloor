@@ -1,0 +1,14 @@
+name: Idea or language
+description: Something depfloor should do, or a language it should check
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What would help you?
+      description: For a language, name the place where its packages are published
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: A public project to try it on
+      placeholder: https://github.com/...

@@ -1,7 +1,8 @@
-"""A project must not make Windows sign in to a computer of somebody else."""
+"""Where depfloor looks for a project, and where it must not look."""
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -75,3 +76,21 @@ def test_which_language(tmp_path, files, expected):
     for name in files:
         (tmp_path / name).write_text("")
     assert cli._language(tmp_path) == expected
+
+
+def test_a_directory_without_a_project(tmp_path, capsys):
+    assert cli.main([str(tmp_path)]) == 2
+    assert "looked for pyproject.toml" in capsys.readouterr().err
+    for name in ("web/package.json", "api/go.mod", "docs/a.md", ".x/go.mod"):
+        (tmp_path / name).parent.mkdir()
+        (tmp_path / name).write_text("")
+    assert cli.main([str(tmp_path)]) == 2
+    assert capsys.readouterr().err.endswith("check one of its directories instead: api, web\n")
+
+
+@pytest.mark.parametrize(
+    "language", ["python", "javascript", "php", "rust", "go", "java", "csharp"]
+)
+def test_the_examples_are_recognized(language):
+    example = Path(__file__).parent.parent / "examples" / language
+    assert cli._language(example) == language

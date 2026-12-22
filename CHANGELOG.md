@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 (2026-12-22)
+
+- In a directory without a project, names the directories below it that have one.
+- The GitHub action has an input `language`.
+- `--help` shows examples.
+
 ## 0.6.0 (2026-12-22)
 
 - Checks Go, Java and C# projects for upgrades: whether what they use is still in the

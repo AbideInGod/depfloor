@@ -34,7 +34,10 @@
 <pre><code class="language-bash">git clone --depth 1 https://github.com/AbideInGod/depfloor
 uvx depfloor depfloor/examples/javascript
 uvx depfloor depfloor/examples/php
+uvx depfloor depfloor/examples/rust
 uvx depfloor depfloor/examples/go
+uvx depfloor depfloor/examples/java
+uvx depfloor depfloor/examples/csharp
 </code></pre>
 <p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP, Rust, Go, Java or C#.</p>
 <p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, <code>composer.json</code>, <code>Cargo.toml</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, or a <code>.csproj</code> file.</p>
@@ -166,14 +169,20 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 <summary><strong>Set up GitHub Actions</strong></summary>
 <p>Add these steps to a workflow job to see findings on pull requests.</p>
 <pre><code class="language-yaml">- uses: actions/checkout@v7
-- uses: AbideInGod/depfloor@v0.6.0
+- uses: AbideInGod/depfloor@v0.6.1
+</code></pre>
+<p>If the project is in another directory, or has several languages, say so:</p>
+<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.6.1
+  with:
+    path: web
+    language: javascript
 </code></pre>
 </details>
 <details>
 <summary><strong>Set up pre-commit</strong></summary>
 <p>Add this entry under <code>repos:</code> in <code>.pre-commit-config.yaml</code> to run depfloor with <a href="https://pre-commit.com">pre-commit</a>.</p>
 <pre><code class="language-yaml">- repo: https://github.com/AbideInGod/depfloor
-  rev: v0.6.0
+  rev: v0.6.1
   hooks:
     - id: depfloor
 </code></pre>

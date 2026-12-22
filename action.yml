@@ -1,5 +1,5 @@
 name: depfloor
-description: Check that your code works with the oldest dependency versions you claim to support
+description: Find APIs that your dependency versions lack: Python, JavaScript, PHP, Rust, Go, Java and C#
 branding:
   icon: layers
   color: blue
@@ -8,6 +8,9 @@ inputs:
   path:
     description: The project's directory
     default: "."
+  language:
+    description: What to check if the directory has several kinds of projects, such as javascript
+    default: auto
 
 runs:
   using: composite
@@ -19,6 +22,7 @@ runs:
       env:
         DEPFLOOR_SOURCE: ${{ github.action_path }}
         DEPFLOOR_PATH: ${{ inputs.path }}
+        DEPFLOOR_LANGUAGE: ${{ inputs.language }}
       run: >-
         uvx --no-config --python ">=3.12" --from "$DEPFLOOR_SOURCE"
-        depfloor --format github -- "$DEPFLOOR_PATH"
+        depfloor --format github --language "$DEPFLOOR_LANGUAGE" -- "$DEPFLOOR_PATH"

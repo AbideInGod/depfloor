@@ -424,4 +424,4 @@ def test_names_cannot_inject_output(tmp_path):
 
 def test_missing_project(tmp_path, capsys):
     assert cli.main([str(tmp_path)]) == 2
-    assert "no dependencies found" in capsys.readouterr().err
+    assert "no project found" in capsys.readouterr().err

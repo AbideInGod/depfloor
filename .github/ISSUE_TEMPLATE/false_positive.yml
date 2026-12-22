@@ -13,7 +13,7 @@ body:
     attributes:
       label: Code
       description: The import and the line that uses it, including any version check around it
-      render: python
+      render: text
     validations:
       required: true
   - type: input

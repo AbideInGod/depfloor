@@ -37,6 +37,18 @@ from .rust import project as rust_project
 from .rust.registry import DEFAULT_REGISTRY as DEFAULT_CRATES
 from .rust.registry import CrateRegistry
 
+EPILOG = """\
+examples:
+  depfloor                       check the project in this directory
+  depfloor web                   check the one in the directory web
+  depfloor --fix                 raise the lower bounds that are too low
+  depfloor --language javascript check package.json, not pyproject.toml
+
+exit codes:
+  0  no problems
+  1  problems found
+  2  the check could not be completed
+"""
 JAVA = ("pom.xml", "build.gradle", "build.gradle.kts")
 
 
@@ -45,7 +57,8 @@ def main(argv: list[str] | None = None) -> int:
         prog="depfloor",
         description="Check that your code works at both ends of its declared dependency ranges, "
         "without installing or running anything.",
-        epilog="Exit codes: 0 no problems, 1 problems found, 2 the check could not be completed.",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("path", nargs="?", default=".", type=Path, help="project directory")
     parser.add_argument("--format", choices=["text", "json", "github"], default="text")
@@ -127,6 +140,35 @@ def _language(root: Path) -> str:
     return "lolcode" if any(root.glob("*.lol")) else "python"
 
 
+MANIFESTS = (
+    *("pyproject.toml", "setup.py", "setup.cfg", "package.json", "composer.json", "Cargo.toml"),
+    *("go.mod", *JAVA),
+)
+
+
+def _has_project(root: Path) -> bool:
+    if any((root / name).is_file() for name in MANIFESTS):
+        return True
+    return any(any(root.glob(p)) for p in ("*.csproj", "*.sln", "*.slnx", "*.lol", "*.lols"))
+
+
+def _require_project(root: Path) -> None:
+    """Say what is missing, and which directories have it."""
+    if not root.is_dir() or _has_project(root):
+        return
+    try:
+        folders = sorted(f for f in root.iterdir() if f.is_dir() and f.name[0] not in "._")
+        near = [f.name for f in folders[:1000] if f.name != "node_modules" and _has_project(f)]
+    except OSError:
+        near = []
+    if near:
+        more = " and others" if len(near) > 5 else ""
+        hint = f"check one of its directories instead: {', '.join(near[:5])}{more}"
+    else:
+        hint = f"looked for {', '.join(MANIFESTS)} and *.csproj"
+    raise ProjectError(f"no project found in {root}; {hint}")
+
+
 def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
     locate = not args.no_locate
     if language == "lolcode":
@@ -154,7 +196,9 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
         maven = MavenRegistry(args.index_url or DEFAULT_MAVEN)
         java = java_project.load_project(root, maven)
         if not java.sources:
-            raise ProjectError("no source files found; set the property depfloor.source")
+            raise ProjectError(
+                "no .java files found (Kotlin is not checked); set the property depfloor.source"
+            )
         return java_check.check(java, maven, locate)
     if language == "csharp":
         _refuse_ranges(args)
@@ -184,6 +228,8 @@ def _run(args: argparse.Namespace) -> int:
     root = args.path.resolve()
     # A single program can be checked, too; show its path as seen from its directory.
     base = root.parent if root.is_file() else root
+    if args.language == "auto":
+        _require_project(root)
     language = _language(root) if args.language == "auto" else args.language
     result = _check(root, language, args)
     if args.fix and any(f.kind == "too-new" for f in result.findings):
