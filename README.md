@@ -82,7 +82,7 @@ Raise these lower bounds, or guard the newer API:
 <pre><code class="language-text">react.useState does not exist in react 16.0.0, which `^16.0.0` allows; added in 16.8.0 or earlier
     src/state.ts:2:16
 </code></pre>
-<p>It also checks the options in calls such as <code>lib.connect({ timeout: 5 })</code>, if it can prove which ones the function reads. Often it cannot, and then it says nothing.</p>
+<p>It also checks the options in calls such as <code>lib.connect({ timeout: 5 })</code>, if it can prove which ones the function reads. Often it cannot, and then it lists them as names that it is not sure about.</p>
 <p>It reads <code>dependencies</code>, <code>peerDependencies</code> and <code>optionalDependencies</code>. In a monorepo, run it in the directory of each package. Use <code>--language</code> if a directory has both kinds of projects.</p>
 <a name="rust"></a><h2>Rust</h2>
 <p>In a directory with a <code>Cargo.toml</code>, depfloor checks the paths you use from crates: modules, items, macros, enum variants and functions such as <code>Type::new</code>. egui 0.38.1, for example, declares <code>profiling = "1.0"</code>:</p>
@@ -109,14 +109,14 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 <summary><strong>Set up GitHub Actions</strong></summary>
 <p>Add these steps to a workflow job to see findings on pull requests.</p>
 <pre><code class="language-yaml">- uses: actions/checkout@v7
-- uses: AbideInGod/depfloor@v0.4.0
+- uses: AbideInGod/depfloor@v0.4.1
 </code></pre>
 </details>
 <details>
 <summary><strong>Set up pre-commit</strong></summary>
 <p>Add this entry under <code>repos:</code> in <code>.pre-commit-config.yaml</code> to run depfloor with <a href="https://pre-commit.com">pre-commit</a>.</p>
 <pre><code class="language-yaml">- repo: https://github.com/AbideInGod/depfloor
-  rev: v0.4.0
+  rev: v0.4.1
   hooks:
     - id: depfloor
 </code></pre>
@@ -184,7 +184,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 <p>By default, depfloor looks in <code>src/</code> or the package named after your project.</p>
 </details>
 <a name="accuracy"></a><h2>Accuracy</h2>
-<p>depfloor reports a finding only when the source of the releases shows that an API exists at one end of the range and is absent at the other. It skips cases that it recognizes as uncertain. Unusual code can still fool it, for example an old CommonJS module that passes on a function of another package which adds names to it.</p>
+<p>depfloor reports a finding only when the source of the releases shows that an API exists at one end of the range and is absent at the other. It does not report cases that it recognizes as uncertain, but says how many there are; <code>--verbose</code> and <code>--format json</code> list them. Unusual code can still fool it, for example an old CommonJS module that passes on a function of another package which adds names to it.</p>
 <p>The <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/accuracy.py">accuracy benchmark</a> covers <strong>29 projects</strong> and <strong>23 dependency packages</strong>. The benchmark separately installs old and new releases and asks Python to verify the results.</p>
 <table>
 <thead>
@@ -213,7 +213,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 </tbody>
 </table>
 <p>The rules were improved while looking at these packages, so expect more misses with others. On 22 further packages, the benchmark confirmed 4 findings, contradicted none, and counted 17 as missed. Most cases that Python could not verify are attributes of objects, which the benchmark cannot create.</p>
-<p>For JavaScript, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/javascript.py">another benchmark</a> asks Node.js about every name that an old and the newest release of 44 npm packages export (3 of them would not load). It confirmed 1,008 changes and counted 792 as missed, mostly in CommonJS packages, where any code can add exports and depfloor is careful. It also counts 6 as false, all about default exports: there, depfloor was unsure about one of the two releases, so it would not have reported them. On 50 further packages, the same script counted 702 confirmed, 312 missed and 5 false, for the same reason. We looked at some of those while improving the rules, too, so expect more misses elsewhere.</p>
+<p>For JavaScript, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/javascript.py">another benchmark</a> asks Node.js about every name that an old and the newest release of 44 npm packages export (3 of them would not load). It confirmed 1,112 changes and counted 688 as missed, mostly in CommonJS packages, where any code can add exports and depfloor is careful. It also counts 6 as false, all about default exports: there, depfloor was unsure about one of the two releases, so it would not have reported them. On 50 further packages, the same script counted 702 confirmed, 312 missed and 5 false, for the same reason. We looked at some of those while improving the rules, too, so expect more misses elsewhere.</p>
 <p>For Rust, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/rust.py">a third benchmark</a> asks about 34,313 public names that docs.rs lists for the newest releases of 115 crates. depfloor found 85% of them, was unsure about 15%, and called none missing. This shows that it does not deny what exists. It does not measure how many changes between releases it misses.</p>
 <p>Some older releases could no longer be imported on the Python version used for verification. Unverified cases count as neither successes nor failures.</p>
 <p><strong>A clean scan cannot guarantee compatibility.</strong> An API can change behavior without changing its name.</p>

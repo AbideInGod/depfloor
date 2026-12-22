@@ -39,6 +39,8 @@ class Finding:
     usages: list[Usage]
     floor: Any | None = None  # if too new: the first version that surely has the symbol
     where: list[Any] = field(default_factory=list)  # versions in between that differ
+    # Whether all of a major version before ``floor`` may have the symbol, too.
+    is_far: bool = False
 
 
 @dataclass
@@ -51,6 +53,8 @@ class Result:
     unparsed: list[tuple[Path, str]] = field(default_factory=list)
     versions: dict[str, list[Any]] = field(default_factory=dict)  # allowed, sorted
     between: dict[str, list[Any]] = field(default_factory=dict)  # also looked at
+    names: int = 0  # that were looked up
+    unsure: list[tuple[str, str]] = field(default_factory=list)  # packages, and names in them
 
     def sort(
         self, loaded: Iterable[tuple[str, Releases | Exception | str | None]]
@@ -90,6 +94,10 @@ class Releases(Protocol):
         """Whether the symbol could come from this dependency at all."""
         ...
 
+    def owns(self, symbol: Any, /) -> bool:
+        """Whether it is one of the names that this dependency is used for."""
+        ...
+
 
 class Loaded[V, P]:
     """Keeps the packages that were read, as most are needed more than once."""
@@ -102,6 +110,9 @@ class Loaded[V, P]:
 
     def may_have(self, symbol: Any) -> bool:
         return True  # In Python, any distribution can have any module.
+
+    def owns(self, symbol: Any) -> bool:
+        return self.may_have(symbol)
 
     def package(self, version: V) -> P:
         if version not in self._packages:
@@ -122,6 +133,10 @@ class PythonReleases(Loaded[Version, Package]):
             v: available[v] for v in dependency.allowed(available)
         }
         self.versions = list(self.archives)
+        self.imported: set[str] = set()  # the top-level names that the project imports
+
+    def owns(self, symbol: Symbol) -> bool:
+        return symbol.module[0] in self.imported
 
     def top_level(self) -> tuple[set[str], set[str]]:
         """Importable names at both ends, with as little downloading as possible.
@@ -182,7 +197,7 @@ def check(project: Project, index: Index, locate: bool = True, between: bool = F
                 return None
             if not dependency.has_floor:
                 return "no lower bound declared"
-            used[dependency.name] = imported & top_level
+            used[dependency.name] = releases.imported = imported & top_level
             for name in regular:
                 providers[name].append(dependency.name)
             return releases
@@ -227,6 +242,7 @@ def compare(
     between: bool = False,
 ) -> None:
     """Add a finding for each symbol that only some releases in a range have."""
+    unsure: dict[Any, str] = {}
     for symbol, usages in by_symbol.items():
         possible = [r for r in ready if r.may_have(symbol)]
         hits = [f for r in possible if (f := _compare(r, symbol, usages))]
@@ -234,9 +250,15 @@ def compare(
             State.EXISTS in (r.package(v).state(symbol) for v in (r.versions[0], r.versions[-1]))
             for r in possible
         )
+        owners = [r for r in possible if r.owns(symbol)]
+        if owners and not all(u.guarded for u in usages):
+            result.names += 1
+            if not hits and (name := _unsure(owners, symbol)):
+                unsure[symbol] = name
         # Two distributions can share a namespace; then we cannot tell who is at fault.
         if len(hits) == 1 and sources == 1:
             result.findings.append(hits[0])
+    result.unsure = _first_unsure(unsure, ignore)
     if between:
         for releases in ready:
             _look_between(releases, by_symbol, ready, result)
@@ -250,6 +272,32 @@ def compare(
     result.findings.sort(key=lambda f: (f.package, f.kind, str(f.symbol)))
     result.checked.sort()
     result.skipped.sort()
+
+
+def _unsure(possible: list[Releases], symbol: Any) -> str | None:
+    """The package in which a symbol may or may not be, unless another surely has it."""
+    found = None
+    for releases in possible:
+        ends = releases.versions[0], releases.versions[-1]
+        states = {releases.package(v).state(symbol) for v in ends}
+        if states == {State.EXISTS}:
+            return None
+        if State.UNKNOWN in states:
+            found = found or releases.name
+    return found
+
+
+def _first_unsure(unsure: dict[Any, str], ignore: set[str]) -> list[tuple[str, str]]:
+    """Without what is ignored, or part of something else that is unsure."""
+    paths = {symbol.path for symbol in unsure if not symbol.keyword}
+    found = set()
+    for symbol, name in unsure.items():
+        path = symbol.path
+        above = [path[:i] for i in range(1, len(path) + bool(symbol.keyword))]
+        named = {str(symbol), *(".".join(path[: i + 1]) for i in range(len(path)))}
+        if paths.isdisjoint(above) and not ignore & named:
+            found.add((name, str(symbol)))
+    return sorted(found)
 
 
 def _between(versions: list[Any]) -> list[Any]:
@@ -405,6 +453,7 @@ def _locate(releases: Releases, finding: Finding) -> None:
         finding.boundary = versions[high]
     if high - low <= MAX_UNCLEAR and finding.kind == "too-new":
         finding.floor = versions[high]
+        finding.is_far = versions[low + 1].release[0] != versions[high].release[0]
 
 
 def suggested_floors(result: Result) -> dict[str, Any]:
@@ -414,7 +463,7 @@ def suggested_floors(result: Result) -> dict[str, Any]:
     for finding in result.findings:
         if finding.kind != "too-new":
             continue
-        if finding.floor is None:
+        if finding.floor is None or finding.is_far:
             unknown.add(finding.package)
         else:
             current = floors.get(finding.package, finding.floor)

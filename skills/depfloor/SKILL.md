@@ -40,5 +40,6 @@ It needs [uv](https://docs.astral.sh/uv/). In a monorepo, run it once for each p
 
 A clean result is not a guarantee. depfloor does not see methods of objects whose type
 it cannot tell, most of what compiled modules contain, or changes in behaviour. With
-`--between` it also checks releases between both ends. It lists dependencies without a lower bound as
-skipped.
+`--between` it also checks releases between both ends. It lists dependencies without a
+lower bound as `skipped`, and names that it could not decide as `unsure`: if you just added
+one of those, look up yourself when it appeared.

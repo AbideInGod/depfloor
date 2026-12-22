@@ -422,6 +422,12 @@ def test_packages_that_pass_each_other_on_do_not_take_forever():
     assert time.monotonic() - start < 10
 
 
+def test_the_build_for_server_components_does_not_make_names_uncertain():
+    files = {"a.js": "export const a = 1;", "server.js": "export const b = 1;"}
+    found = package(files, exports={"react-server": "./server.js", "default": "./a.js"})
+    assert states(found, "a", "b", "c") == "eum"
+
+
 # -- whole projects ----------------------------------------------------------
 
 
@@ -522,6 +528,22 @@ def test_new_files_are_found(project, capsys):
 )
 def test_no_false_alarms(project, capsys, code):
     assert found(project(code), capsys) == []
+
+
+def test_uncertain_names_are_shown(project, capsys, monkeypatch):
+    root = project("import { a, b, c, d } from 'lib';")
+    unclear = {"index.js": "export const { a, b, c, d } = f();"}
+    registry = FakeRegistry({"lib": {"1.0.0": unclear, "1.1.0": unclear}})
+    monkeypatch.setattr(cli, "Registry", lambda url: registry)
+    assert cli.main([str(root)]) == 0
+    assert (
+        "not sure about 4 of 5 names: lib.a, lib.b, lib.c and 1 more\n" in capsys.readouterr().out
+    )
+    assert cli.main([str(root), "--verbose"]) == 0
+    assert "not sure about 4 of 5 names: lib.a, lib.b, lib.c, lib.d\n" in capsys.readouterr().out
+    assert cli.main([str(root), "--format", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["names"] == 5 and data["unsure"][0] == {"package": "lib", "symbol": "lib.a"}
 
 
 def test_npm_prefers_the_latest_tag(project, capsys):

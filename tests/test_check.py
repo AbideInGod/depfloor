@@ -293,10 +293,39 @@ def test_boundary_and_suggestion(run):
     assert suggested_floors(result) == {"lib": Version("2.0")}
 
 
+UNREADABLE = {"lib/__init__.py": "def __getattr__(n): ..."}
+IGNORE = '[tool.depfloor]\nignore = ["lib.g"]\n'
+
+
 def test_an_uncertain_boundary_suggests_the_first_proven_version(run):
-    result = run("from lib import g", lib(OLD, NEW, middle="def __getattr__(n): ..."))
+    packages = lib(OLD, NEW)
+    packages["lib"]["3.0rc1"] = UNREADABLE
+    packages["lib"]["2.9"] = {"lib/__init__.py": OLD}
+    packages["lib"]["3.1"] = packages["lib"].pop("3.0")
+    packages["lib"]["3.0"] = UNREADABLE
+    result = run("from lib import g", packages)
     assert result.findings[0].boundary is None
-    assert suggested_floors(result) == {"lib": Version("3.0")}
+    assert suggested_floors(result) == {"lib": Version("3.1")}
+
+
+def test_no_suggestion_to_skip_a_major_version_that_may_do(run):
+    result = run("from lib import g", lib(OLD, NEW, middle=UNREADABLE["lib/__init__.py"]))
+    assert result.findings[0].floor == Version("3.0")
+    assert suggested_floors(result) == {}
+
+
+def test_uncertain_names_are_listed(run):
+    packages = lib(OLD, "def __getattr__(n): ...")
+    result = run("import lib\nlib.g\nlib.g.h\nlib.g(x=1)\n", packages)
+    assert result.findings == []
+    assert result.unsure == [("lib", "lib.g")]
+    unreadable = {"lib": {"1.0": {"lib.pyd": ""}, "2.0": {"lib.pyd": ""}}}
+    result = run("import lib, collections\nlib.g\ncollections.OrderedDict\n", unreadable)
+    assert {name for name, _ in result.unsure} <= {"lib"}
+    assert not any("collections" in symbol for _, symbol in result.unsure)
+    assert run("import lib\nif hasattr(lib, 'g'): lib.g\n", packages).unsure == []
+    assert run("import lib\nlib.g\n", packages, extra=IGNORE).unsure == []
+    assert run("import lib\nlib.g\n", lib(OLD, NEW)).unsure == []
 
 
 def test_no_suggestion_when_the_boundary_is_very_uncertain(run):

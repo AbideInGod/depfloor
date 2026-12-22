@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 (2026-12-21)
+
+- Says which names it is not sure about, instead of only "no problems found".
+- Reads React 18 and other packages that have an extra build for server components.
+- Neither suggests a lower bound nor lets `--fix` set one that skips a whole major version
+  which may have the name, too.
+
 ## 0.4.0 (2026-12-21)
 
 - Checks Rust projects: the paths they use from crates, against the releases that

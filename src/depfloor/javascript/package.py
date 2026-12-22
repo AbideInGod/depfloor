@@ -188,8 +188,14 @@ class JsPackage:
         if symbol.of_default and any(f.is_module or "default" in f.names for f in found):
             return State.UNKNOWN  # A member of some other object.
         if any(symbol.name in file.names for file in found):
-            # Some builds of a package may lack what others have.
-            lacking = (f.complete and not f.foreign and symbol.name not in f.names for f in found)
+            # Some builds of a package may lack what others have, such as that for React's
+            # server components, which has to be asked for.
+            usual = self._usual_entries(subpath)
+            lacking = (
+                f.complete and not f.foreign and symbol.name not in f.names
+                for entry, f in zip(entries, found, strict=True)
+                if not usual or entry in usual
+            )
             return State.UNKNOWN if any(lacking) else State.EXISTS
         if any(symbol.name in file.unsure for file in found):
             return State.UNKNOWN
@@ -285,6 +291,11 @@ class JsPackage:
         if not files and (index := self._resolve("index")):
             files = [index]
         return (State.EXISTS if files else State.UNKNOWN), list(dict.fromkeys(files))
+
+    def _usual_entries(self, subpath: str) -> set[str]:
+        """The files that are loaded without asking for a special environment."""
+        targets = _targets(_select(self.manifest.get("exports"), subpath), ("react-server",))
+        return {posixpath.normpath(t) for t in targets}
 
     def _on_disk(self, path: str) -> bool:
         path = posixpath.normpath(path)
@@ -447,16 +458,16 @@ def _fill(target: Any, middle: str, folder: bool) -> Any:
     return None
 
 
-def _targets(target: Any) -> Iterator[str]:
+def _targets(target: Any, without: tuple[str, ...] = ()) -> Iterator[str]:
     if isinstance(target, str):
         yield target
     elif isinstance(target, list):
         for item in target:
-            yield from _targets(item)
+            yield from _targets(item, without)
     elif isinstance(target, dict):
         for condition, item in target.items():
-            if not condition.startswith("types"):
-                yield from _targets(item)
+            if not condition.startswith("types") and condition not in without:
+                yield from _targets(item, without)
 
 
 def _read_exports(data: bytes) -> _File:

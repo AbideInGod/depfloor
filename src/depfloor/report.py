@@ -69,6 +69,11 @@ def text(result: Result, root: Path, verbose: bool = False) -> str:
     lines += [f"skipped {name}: {reason}" for name, reason in result.skipped]
     lines += [f"failed {name}: {reason}" for name, reason in result.failed]
     lines += [f"failed {_relative(p, root)}: {reason}" for p, reason in result.unparsed]
+    if result.unsure:
+        names = [name for _, name in result.unsure]
+        listed = ", ".join(names if verbose else names[:3])
+        more = "" if verbose or len(names) <= 3 else f" and {len(names) - 3} more"
+        lines.append(f"not sure about {len(names)} of {result.names} names: {listed}{more}")
     count = len(result.findings)
     summary = "no problems found" if not count else f"{count} problem{'s' * (count != 1)} found"
     checked = len(result.checked)
@@ -112,6 +117,8 @@ def as_json(result: Result, root: Path) -> str:
                 {"package": n, "floor": str(low), "newest": str(high)}
                 for n, low, high in result.checked
             ],
+            "names": result.names,
+            "unsure": [{"package": p, "symbol": s} for p, s in result.unsure],
             "not_imported": result.unused,
             "skipped": [{"name": n, "reason": r} for n, r in result.skipped],
             "failed": [{"name": n, "reason": r} for n, r in result.failed]
