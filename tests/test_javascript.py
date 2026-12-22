@@ -213,6 +213,8 @@ def test_members_that_another_file_may_add():
         "_export(exports, { a: function () { return a; } });",
         "Object.defineProperty(exports, Symbol.toStringTag, { value: 1 }); exports.a = 1;",
         "const lib = exports; lib.a = 1;",
+        "exports.a = 1; class A { constructor(o) { this[k] = o; Object.assign(this, o); } }",
+        "exports.a = function () { Base.call(this, 1); this.x = 1; return this[0]; };",
         "module.exports = f\nf.a = 1\nfunction f() {}",
         "module.exports = async (x) => x; module.exports.a = 1;",
         "module.exports = f; f.a = 1; f.default = f; function f() {}",
@@ -253,6 +255,11 @@ def test_nothing_else_can_add_to_these_commonjs_modules(source):
         "const f = {}; module.exports = f || g; g[k] = 1; const g = make();",
         "module.exports = f\n(g)",
         "require.cache[k].exports[n] = 1;",
+        "exports.init = function () { this.q = 1; }; exports.init();",
+        "exports.init = function () { var self = this; self.q = 1; };",
+        "exports.extend = function (o) { for (var k in o) this[k] = o[k]; };",
+        "exports.extend = function (o) { Object.assign(this, o); };",
+        "var f = {}; exportAll(f); module.exports = f; function exportAll(o) { o[k] = 1; }",
         "module.parent.exports[n] = 1;",
     ],
 )
@@ -649,6 +656,7 @@ def test_options_of_functions_in_other_files():
         "export function f(o) { for (const k in o) x(k); }",
         "export function f(o) { const p = o; return p.q; }",
         "export function f(o) { return o || {}; }",
+        "export function f(o) { g(...[1, 2], o); } function g(x, { a }, { q }) {}",
     ],
 )
 def test_options_that_are_uncertain(source):

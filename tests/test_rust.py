@@ -84,6 +84,30 @@ def state(crate: Crate, path: str) -> State:
         ("bitflags::bitflags! { pub struct S: u8 { const A = 1; } }", "S::b", State.UNKNOWN),
         ("#[derive(Serialize)] pub enum E { A }", "E::Bcd", State.MISSING),
         ("#[derive(Serialize)] pub enum E { A }", "E::BCD", State.UNKNOWN),
+        ("#[cfg_attr(not(test), macro_export)] macro_rules! m { () => {} }", "m", State.EXISTS),
+        ("mod a { macro_rules! n { ($n:ident) => { #[macro_export] macro_rules! $n { () => {} } } }"
+         " n!(m); }", "m", State.UNKNOWN),
+        ("mod a { include!(\"b.rs\"); }", "m", State.UNKNOWN),
+        ("fn f() { #[macro_export] macro_rules! m { () => {} } }", "m", State.UNKNOWN),
+        ("macro_rules! m { ($n:ident) => { #[derive(Builder)] pub struct $n; } } m!(S);",
+         "SBuilder", State.UNKNOWN),
+        ("macro_rules! m { ($n:ident) => { outside::gen!{ $n } } } m!(S);", "T", State.UNKNOWN),
+        ("macro_rules! m { ($(#[$a:meta])* $n:ident) => { $(#[$a])* pub struct $n; } } m!(S);",
+         "T", State.MISSING),
+        ("#[cfg_attr(feature = \"b\", bon::builder)] pub fn s() {}", "S", State.UNKNOWN),
+        ("mod a { pub struct S; outside::m!(S); } pub use a::S;", "S::b", State.UNKNOWN),
+        ("mod a { #[outside] pub struct S; } pub use a::S;", "S::b", State.UNKNOWN),
+        ("pub struct S; impl S { outside::m!(); }", "S::b", State.UNKNOWN),
+        ("pub struct S; #[outside] impl S { }", "S::b", State.UNKNOWN),
+        ("pub struct S; impl S { fn a() { outside::m!(); } }", "S::b", State.MISSING),
+        ("pub struct S; mod a { outside::m!(S); }", "S::b", State.UNKNOWN),
+        ("macro_rules! m { ($n:ident) => { pub fn $n() {} } } m!(\"https://x\", f);",
+         "f", State.UNKNOWN),
+        ("mod other {} pub use ::other::*;", "f", State.UNKNOWN),
+        ("mod c { e! { pub enum E { A => 1; B => 2 } } } pub use c::E::*;", "B", State.UNKNOWN),
+        ("mod a; ", "a", State.MISSING),
+        ("mod a { " * 60 + "}" * 60, "f", State.MISSING),
+        ("{" * 3000 + "}" * 3000, "f", State.UNKNOWN),
         ("pub type S = Vec<u8>;", "S::b", State.UNKNOWN),
         ("#[cfg_attr(unix, path = \"b.rs\")] pub mod a { }", "a::b", State.UNKNOWN),
     ],
@@ -105,6 +129,29 @@ def test_module_files() -> None:
     for path in ("a::inner::f", "b::f", "c::f"):
         assert state(crate, path) is State.EXISTS
         assert state(crate, f"{path}2") is State.MISSING
+
+
+def test_path_attributes_start_at_the_file() -> None:
+    files = {"src/lib.rs": "pub mod a;", "src/a.rs": '#[path = "b.rs"] pub mod c;'}
+    crate = make_crate({**files, "src/a/b.rs": "", "src/b.rs": "pub fn f() {}"})
+    assert state(crate, "a::c::f") is State.EXISTS
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"src/lib.rs": '#[path = "x.rs"] mod a;', "src/x.rs": '#[path = "x.rs"] mod a;' * 2},
+        {f"src/{n}.rs": f'#[path = "{n + 1}.rs"] mod a;' * 2 for n in range(40)}
+        | {"src/lib.rs": '#[path = "0.rs"] mod a;'},
+        {"src/lib.rs": '"' + '\\"' * 100_000},
+    ],
+)
+def test_hostile_crates_are_unknown_but_quick(files: dict[str, str]) -> None:
+    assert state(make_crate(files), "f") is State.UNKNOWN
+
+
+def test_invalid_manifest() -> None:
+    assert state(make_crate("pub fn f() {}", f"x = {'1' * 5000}"), "f") is State.EXISTS
 
 
 def test_names_of_other_crates() -> None:
@@ -132,6 +179,8 @@ def test_use_tree() -> None:
         ("mod lib { } fn f() { lib::A; }", set()),
         ("#[cfg(test)] mod tests { use lib::A; }", set()),
         ("#![cfg(test)] use lib::A;", set()),
+        ("macro_rules! m { ($lib:ident) => { $lib::new(); use $lib::A; } }", set()),
+        ("use ::lib::A;", {"lib::A"}),
         ("// lib::A\n/* lib::B */ const X: &str = \"lib::C\";", set()),
     ],
 )  # fmt: skip
@@ -244,6 +293,28 @@ def test_fix_keeps_details(crates: Path) -> None:
     text = manifest.read_text(encoding="utf-8")
     assert "version = '>=1.1.0, <2'" in text
     assert 'features = ["1.0"]' in text
+
+
+def test_fix_with_two_versions_of_a_crate(crates: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    manifest = crates / "Cargo.toml"
+    manifest.write_text(
+        '[package]\nname = "app"\n[dependencies]\nnewer = { package = "lib", version = "1.1" }\n'
+        'older = { package = "lib", version = "1.0" }\n',
+        encoding="utf-8",
+    )
+    (crates / "src/main.rs").write_text("fn main() { newer::new(); older::new(); }\n")
+    main([str(crates), "--fix"])
+    text = manifest.read_text(encoding="utf-8")
+    assert 'newer = { package = "lib", version = "1.1" }' in text
+    assert 'older = { package = "lib", version = "1.1.0" }' in text
+
+
+def test_traits_of_the_project_add_functions(crates: Path) -> None:
+    source = "trait Ext { fn make(); } fn main() { lib::Missing::make(); }"
+    (crates / "src/main.rs").write_text(source)
+    assert main([str(crates)]) == 0
+    (crates / "src/main.rs").write_text("trait Ext { fn new(); } fn main() { lib::new(); }")
+    assert main([str(crates)]) == 1
 
 
 def test_inherited_and_unusual_dependencies(

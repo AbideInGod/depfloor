@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..api import State
-from .tokens import Tokens, closing, tokenize, use_tree
+from .tokens import Token, Tokens, closing, tokenize, use_tree
 
 Path = tuple[str, ...]
 MAX_DEPTH = 3  # crates that pass on names of other crates
@@ -24,7 +24,8 @@ MAX_NESTED = 50
 STANDARD = {"std", "core", "alloc", "proc_macro", "test"}
 # Text in these can make names that are written nowhere.
 COMPOSERS = re.compile(rb"\b(?:paste|concat_idents|format_ident)\b")
-COMMENT = re.compile(rb"//[^\n]*")
+# Only whole lines: elsewhere, "//" may be in a string.
+COMMENT = re.compile(rb"^[ \t]*//[^\n]*", re.MULTILINE)
 NOT_LIBRARY = ("tests/", "benches/", "examples/", "build.rs")
 # Attributes and derives that add no items.
 PLAIN_ATTRIBUTES = {
@@ -43,6 +44,14 @@ PLAIN_DERIVES = {
     "Serialize", "Deserialize", "Error", "Display", "From", "Into", "Zeroize", "ZeroizeOnDrop",
     "Arbitrary", "JsonSchema", "derive", "serde", "thiserror", "std", "core", "fmt", "cmp",
     "clone", "marker", "hash", "default", "Pod", "Zeroable", "FromPrimitive", "ToTokens",
+}  # fmt: skip
+# These make values, but no items.
+VALUE_MACROS = {
+    "assert", "assert_eq", "assert_ne", "cfg", "column", "compile_error", "concat", "debug_assert",
+    "debug_assert_eq", "debug_assert_ne", "env", "eprint", "eprintln", "file", "format",
+    "format_args", "include_bytes", "include_str", "line", "matches", "module_path", "option_env",
+    "panic", "print", "println", "stringify", "todo", "try", "unimplemented", "unreachable",
+    "vec", "write", "writeln", "is_x86_feature_detected", "addr_of", "addr_of_mut",
 }  # fmt: skip
 PLAIN_MACROS = {
     "cfg_if", "bitflags", "lazy_static", "thread_local", "pin_project", "pin_project_lite",
@@ -71,6 +80,7 @@ TRAIT_METHODS = set(
         "into_iter",
         "clone",
         "clone_from",
+        "clone_into",
         "eq",
         "ne",
         "cmp",
@@ -146,6 +156,7 @@ class Item:
 class Module:
     path: Path
     folder: str  # where the files of modules inside are
+    base: str  # what the paths in #[path = "..."] start from
     parent: Module | None = None
     items: dict[str, list[Item]] = field(default_factory=lambda: defaultdict(list))
     globs: list[tuple[Path, bool]] = field(default_factory=list)
@@ -171,6 +182,7 @@ class Foreign:
 class Definition:
     name: str
     item: Item
+    module: Module
 
 
 Entity = Module | Definition | Foreign | None
@@ -200,6 +212,15 @@ class Crate:
         self.macros = {
             m.decode() for d in sources for m in re.findall(rb"macro_rules!\s*([^\W\d]\w*)", d)
         }
+        self.makes_macros = any(re.search(rb"macro_rules!\s*\$", d) for d in sources)
+        # Macros that the modules define for the crate only, and what the bodies of all call.
+        self.private_macros: set[str] = set()
+        self.calls_in: dict[str, set[str]] = {}
+        self.calls: list[tuple[str, Module, set[str]]] = []  # and the names they are given
+        self.uses_outside = False  # Macros of other crates could export macros.
+        self.unsure = False  # Something was too complex to be read.
+        self.loading: list[str] = []
+        self.budget = 2**20 + 4 * sum(map(len, sources))
         self.traits: dict[str, set[str]] = defaultdict(set)  # that types implement
         self.own_traits: set[str] = set()
         self.made: set[str] = set()  # types in calls of macros
@@ -213,8 +234,23 @@ class Crate:
         package = self.manifest.get("package")
         edition = package.get("edition") if isinstance(package, dict) else None
         self.is_2015 = edition in (None, "2015")
-        self.root = Module((), posixpath.dirname(main))
+        self.root = Module((), posixpath.dirname(main), posixpath.dirname(main))
         self._load(self.root, main)
+        for name, module, given in self.calls:
+            if name in PLAIN_MACROS:
+                self.made |= given
+            elif self._is_unclear(name, set()):
+                module.dynamic = True
+                self.made |= given
+                self.uses_outside = True
+
+    def _is_unclear(self, name: str, seen: set[str]) -> bool:
+        """Whether a macro may make names that it is not given."""
+        if name in seen or name in PLAIN_MACROS or name in VALUE_MACROS:
+            return False
+        seen.add(name)
+        calls = self.calls_in.get(name)
+        return calls is None or any(self._is_unclear(c, seen) for c in calls)
 
     # -- reading -----------------------------------------------------------
 
@@ -235,12 +271,20 @@ class Crate:
 
     def _load(self, module: Module, path: str) -> None:
         data = self.files.get(path)
+        self.budget -= len(data or b"")
+        if self.budget < 0 or path in self.loading or len(module.path) >= MAX_NESTED:
+            self.unsure = True
+            return
         tokens = tokenize(data.decode("utf-8", "replace")) if data is not None else None
         if tokens is None or not tokens.reliable:
             module.dynamic = True
             return
-        if len(module.path) < MAX_NESTED:
+        self.loading.append(path)
+        try:
             self._items(tokens, 0, len(tokens), module)
+        except RecursionError:
+            self.unsure = True
+        self.loading.pop()
 
     def _items(self, tokens: Tokens, index: int, end: int, module: Module) -> None:
         while index < end:
@@ -251,7 +295,7 @@ class Crate:
     ) -> int:
         """Read ``mod name;`` or ``mod name { ... }``. Returns the next index."""
         folder = posixpath.join(module.folder, name)
-        inner = Module((*module.path, name), folder, module)
+        inner = Module((*module.path, name), folder, folder, module)
         module.items[name].append(Item("mod", public, inner))
         if index < len(tokens) and tokens[index].text == "{":
             end = closing(tokens, index)
@@ -259,16 +303,14 @@ class Crate:
             return end + 1
         candidates = [f"{folder}.rs", f"{folder}/mod.rs"]
         if path:
-            candidates = [posixpath.normpath(posixpath.join(module.folder, path))]
-            candidates.append(
-                posixpath.normpath(posixpath.join(posixpath.dirname(module.folder), path))
-            )
+            candidates = [posixpath.normpath(posixpath.join(module.base, path))]
         file = next((c for c in candidates if c in self.files), None)
         if file is None:
             inner.dynamic = True
         else:
             if path:
                 inner.folder = posixpath.dirname(file)
+            inner.base = posixpath.dirname(file)
             self._load(inner, file)
         return index + 1
 
@@ -277,7 +319,8 @@ class Crate:
     def state(self, symbol: RustSymbol) -> State:
         self._steps = 0
         try:
-            return self._state(symbol.path[1:], 0)
+            state = self._state(symbol.path[1:], 0)
+            return State.UNKNOWN if self.unsure and state is State.MISSING else state
         except (_TooComplexError, RecursionError):
             return State.UNKNOWN
 
@@ -325,6 +368,11 @@ class Crate:
             if state is State.EXISTS:
                 return state, entity
             unclear |= state is State.UNKNOWN
+        if module is self.root:
+            # Macros can be exported from anywhere.
+            unclear |= self.makes_macros or (self.uses_outside and name.islower())
+            unclear |= name in self.macros and name not in self.private_macros
+        unclear |= not name.isascii()
         if module.macros:
             unclear |= self.composes or name.encode() in self.words
         return (State.UNKNOWN if unclear else State.MISSING), None
@@ -343,8 +391,10 @@ class Crate:
             path = (*entity.path, name)
             return crate._state(path[1:], depth + 1), Foreign(path)
         if isinstance(entity, Definition) and entity.item.kind == "enum":
-            state = State.EXISTS if name in entity.item.members else State.MISSING
-            return state, None
+            if name in entity.item.members:
+                return State.EXISTS, None
+            unclear = entity.name in self.made or entity.module.dynamic
+            return (State.UNKNOWN if unclear else State.MISSING), None
         return State.UNKNOWN, None
 
     def _follow(self, module: Module, name: str, options: list[Item], depth: int) -> Entity:
@@ -362,7 +412,7 @@ class Crate:
             if self._steps > MAX_STEPS or item.target == (name,):
                 return Foreign(item.target) if name in self.dependencies else None
             return self._resolve(module, item.target, depth, name)
-        return Definition(name, item)
+        return Definition(name, item, module)
 
     def _resolve(self, module: Module, path: Path, depth: int, alias: str = "") -> Entity:
         """What a path in ``module`` means."""
@@ -372,6 +422,10 @@ class Crate:
             start, rest = self.root, path[1:]
         elif path[:1] == ("self",):
             rest = path[1:]
+        elif path[:1] == ("::",):
+            if not self.is_2015 or path[1] not in self.root.items:
+                return Foreign(path[1:])
+            start, rest = self.root, path[1:]
         else:
             while rest[:1] == ("super",):
                 start, rest = (start.parent if start else None), rest[1:]
@@ -405,6 +459,8 @@ class Crate:
             or self.includes
             or name in TRAIT_METHODS
             or self.root.dynamic
+            or definition.module.dynamic
+            or not name.isascii()
         ):
             return State.UNKNOWN
         if definition.name in self.made:
@@ -442,6 +498,7 @@ class _Statement:
         self.is_test = False
         self.is_exported = False  # with #[macro_export]
         self.has_paths = False  # The path depends on the platform.
+        self.is_outside = False  # changed by an attribute of another crate
         self.derives: set[str] = set()
         self.path: str | None = None
 
@@ -480,10 +537,15 @@ class _Statement:
         if text == "impl" or (text == "unsafe" and self._text(1) == "impl"):
             return self._implementation()
         if text == "macro_rules" and self._text(1) == "!":
+            name = self._text(2)
             if self.is_exported:
-                self.crate.root.items[self._text(2)].append(Item("macro", True))
-            self.module.items[self._text(2)].append(Item("macro", False))
-            return self._skip(self.index + 3)
+                self.crate.root.items[name].append(Item("macro", True))
+            else:
+                self.crate.private_macros.add(name)
+            self.module.items[name].append(Item("macro", False))
+            end = self._skip(self.index + 3)
+            self.crate.calls_in.setdefault(name, set()).update(self._calls(self.index + 3, end))
+            return end
         if text == "macro":
             self.module.items[self._text(1)].append(Item("macro", public))
             return self._skip(self.index + 2)
@@ -507,7 +569,7 @@ class _Statement:
             item = Item(kind, public)
             self.module.items[name].append(item)
             self.crate.traits[name] |= self.derives
-            if self.crate.is_in_macro:
+            if self.crate.is_in_macro or self.is_outside:
                 self.crate.made.add(name)
             start = self.index + 2
             end = self._skip(start, has_value=kind in ("type", "static", "const"))
@@ -537,10 +599,13 @@ class _Statement:
             if self._text(position + 1) == "!" and self._text(position + 2) in ("{", "(", "["):
                 name = self._text(position)
                 self.module.macros = True
-                known = name in PLAIN_MACROS or name in self.crate.macros
-                self.module.dynamic |= not known or name == "include"
+                if name == "include":
+                    self.module.dynamic = self.crate.root.dynamic = True
                 opening = start + position + 2
                 end = closing(self.tokens, opening)
+                if name != "cfg_if":
+                    given = {t.text for t in self.tokens[opening:end] if t.kind == "name"}
+                    self.crate.calls.append((name, self.module, given))
                 before = self.crate.is_in_macro
                 self.crate.is_in_macro |= name != "cfg_if"
                 self.crate._items(self.tokens, opening + 1, end, self.module)
@@ -558,7 +623,12 @@ class _Statement:
             self.index += 1
             return
         end = closing(self.tokens, bracket)
-        inside = self.tokens[bracket + 1 : end]
+        self._read_attribute(self.tokens[bracket + 1 : end])
+        self.index = end + 1
+
+    def _read_attribute(self, inside: list[Token]) -> None:
+        if inside and inside[0].text == "$":
+            return  # In a macro: whoever calls it writes the attribute.
         names = [t.text for t in inside if t.kind == "name"]
         name = names[0] if names else ""
         if name == "cfg" and [t.text for t in inside[1:4]] == ["(", "test", ")"]:
@@ -569,15 +639,34 @@ class _Statement:
             self.path = inside[-1].value
         elif name in ("proc_macro_derive",) and len(names) > 1:
             self.crate.root.items[names[1]].append(Item("macro", True))
-        elif name == "derive" or (name == "cfg_attr" and "derive" in names):
-            derives = names[names.index("derive") + 1 :]
-            self.derives.update(derives)
-            self.module.dynamic |= not PLAIN_DERIVES.issuperset(derives)
-        elif name == "cfg_attr" and "path" in names:
-            self.has_paths = True
+        elif name == "derive":
+            self.derives.update(names[1:])
+            self.module.dynamic |= not PLAIN_DERIVES.issuperset(names[1:])
+        elif name == "cfg_attr":
+            # The condition, and then any number of attributes.
+            for part in _split(inside[2:-1])[1:]:
+                self._read_attribute(part)
+            if self.path or "path" in names:
+                self.has_paths = True
         elif name not in PLAIN_ATTRIBUTES:
             self.module.dynamic = True
-        self.index = end + 1
+            self.is_outside = True
+
+    def _calls(self, start: int, end: int) -> Iterator[str]:
+        """The macros, derives and attributes in the body of a macro that may make names."""
+        for index in range(start, end):
+            token = self.tokens[index]
+            after = self.tokens[index + 1].text if index + 1 < end else ""
+            before = self.tokens[index - 1].text
+            if token.kind == "name" and after == "!" and index + 2 < end:
+                if self.tokens[index + 2].text in ("(", "[", "{") and token.text != "macro_rules":
+                    yield "$" if before == "$" else token.text
+            elif token.text == "#" and after == "[":
+                last = min(closing(self.tokens, index + 1), end)
+                probe = _Statement(self.crate, self.tokens, index, last + 1, Module((), "", ""))
+                probe._read_attribute(self.tokens[index + 2 : last])
+                if probe.module.dynamic:
+                    yield "#"
 
     def _visibility(self) -> bool:
         if self._text() == "crate" and self._text(1) != "::":
@@ -657,6 +746,19 @@ class _Statement:
             elif depth == 0 and self.tokens[index].kind == "name" and text not in ("dyn", "mut"):
                 name = text
         self.crate.members[name].update(self._functions(last))
+        if self.is_outside or self.crate.is_in_macro:
+            self.crate.made.add(name)
+        index = brace + 1
+        while index < last:  # Macros and attributes in the block, but not in functions.
+            text = self.tokens[index].text
+            if text == "!" and self.tokens[index - 1].kind == "name":
+                called = self.tokens[index - 1].text
+                self.crate.calls.append((called, Module((), "", ""), {name}))
+            elif text == "#" and "#" in self._calls(index, closing(self.tokens, index + 1) + 1):
+                self.crate.made.add(name)
+            if text in ("(", "[", "{") and self.tokens[index].kind == "sign":
+                index = closing(self.tokens, index)
+            index += 1
         if trait:
             self.crate.traits[name].add(trait)
         return end
@@ -673,8 +775,22 @@ class _Statement:
             index += 1
 
 
+def _split(tokens: list[Token]) -> list[list[Token]]:
+    """Split at commas that are not in brackets."""
+    parts: list[list[Token]] = [[]]
+    depth = 0
+    for token in tokens:
+        if token.kind == "sign":
+            depth += (token.text in "([{") - (token.text in ")]}")
+        if token.text == "," and not depth:
+            parts.append([])
+        else:
+            parts[-1].append(token)
+    return [p for p in parts if p]
+
+
 def _manifest(data: bytes) -> dict[str, Any]:
     try:
         return tomllib.loads(data.decode("utf-8", "replace"))
-    except (tomllib.TOMLDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return {}

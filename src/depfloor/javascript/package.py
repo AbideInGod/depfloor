@@ -46,7 +46,7 @@ FOREIGN_NAMES = re.compile(
     rb"""(?: export\s*\*\s*from\s*
     | (?:__exportStar|__export|__reExport)\([^()]{0,200}require\(\s*
     | exports\s*=\s*(?:[\w$.]+\(\s*){0,5}require\(\s*
-    | \.\.\.\s*(?:[\w$.]+\(\s*){0,5}require\(\s*
+    | (?<!\.)\.\.\.(?!\.)\s*(?:[\w$.]+\(\s*){0,5}require\(\s*
     )["']([^."'][^"'\n]*)""",
     re.VERBOSE,
 )
@@ -135,6 +135,7 @@ class JsPackage:
         self._tokenized = 0
         self._users: dict[str, set[str]] | None = None
         self._changed: dict[str, bool] = {}
+        self._set_on_objects: dict[str, bool] = {}
 
     def _manifest(self, path: str) -> dict[str, Any]:
         try:
@@ -196,9 +197,23 @@ class JsPackage:
         answers = [self._foreign_state(f, symbol.name, depth) for f in sorted(foreign)]
         if State.EXISTS in answers:
             return State.EXISTS
+        if any(not f.is_module for f in found) and self._is_set_on_objects(symbol.name):
+            return State.UNKNOWN
         if certain and all(answer is State.MISSING for answer in answers):
             return State.MISSING
         return State.MISSING if self._never_mentions(symbol.name) else State.UNKNOWN
+
+    def _is_set_on_objects(self, name: str) -> bool:
+        """Whether something like ``this.name = ...`` is there; ``this`` may be the module."""
+        if name not in self._set_on_objects:
+            word = re.escape(name.encode())
+            pattern = re.compile(rb"(?<!\bexports)\.%b\s*=(?!=)" % word)
+            self._set_on_objects[name] = any(
+                data and pattern.search(data)
+                for path, data in self.files.items()
+                if path.endswith(SCRIPTS)
+            )
+        return self._set_on_objects[name]
 
     def _foreign_state(self, specifier: str, name: str, depth: int) -> State:
         key = specifier, name, depth

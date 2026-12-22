@@ -194,6 +194,13 @@ def _annotated(node: ast.expr | None) -> Made | None:
     return None
 
 
+def _declared(kind: ast.expr, value: ast.expr | None) -> Made | None:
+    """The class of a variable with an annotation. The value may be of a subclass."""
+    made, annotated = _made(value), _annotated(kind)
+    is_other = made and made != annotated and made.path[-1][:1].isupper()
+    return None if is_other else annotated or made
+
+
 def _made(value: ast.expr | None) -> Made | None:
     """What an expression such as ``lib.Client()`` makes, if it is a class."""
     if isinstance(value, ast.Await):
@@ -246,7 +253,7 @@ def _scope(body: Iterable[ast.AST], args: ast.arguments | None = None) -> Scope:
                 scope.bind(name, made)
                 fallbacks.add(target)
             case ast.AnnAssign(target=ast.Name(id=name) as target, annotation=kind, value=value):
-                scope.bind(name, _annotated(kind) or _made(value))
+                scope.bind(name, _declared(kind, value))
                 fallbacks.add(target)
             case ast.With() | ast.AsyncWith():
                 for variable, made in _entered(node):
@@ -301,8 +308,19 @@ class _Finder(ast.NodeVisitor):
             for n in ast.walk(tree)
             if isinstance(n, ast.Call)
             and n.args
-            and (dotted(n.func) or ("",))[-1] in ("isinstance", "issubclass", "cast")
+            and (dotted(n.func) or ("",))[-1] in ("isinstance", "issubclass", "cast", "type")
         } | {dotted(n.subject) for n in ast.walk(tree) if isinstance(n, ast.Match)}
+        self.narrowed |= {
+            (name,) for n in ast.walk(tree) if isinstance(n, ast.Nonlocal) for name in n.names
+        }
+        # Attributes that code sets on something that is not called "self".
+        self.replaced = {
+            n.attr
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Attribute)
+            and not isinstance(n.ctx, ast.Load)
+            and dotted(n.value) not in (("self",), ("cls",))
+        }
         self.scopes = [_scope(tree.body)]
         for node in ast.walk(tree):
             if isinstance(node, ast.Global):
@@ -329,7 +347,8 @@ class _Finder(ast.NodeVisitor):
             case ast.Attribute(value=ast.Name(id=name), attr=attr) if isinstance(
                 found := self._bound(name), Self
             ):
-                return found.members.get(attr) if (name, attr) not in self.narrowed else None
+                unclear = (name, attr) in self.narrowed or attr in self.replaced
+                return None if unclear else found.members.get(attr)
             case ast.Attribute(value=value, attr=attr):
                 base = self._symbol(value)
                 if base and CALL in base.attrs and attr in self.stored:
@@ -393,9 +412,8 @@ class _Finder(ast.NodeVisitor):
                     case ast.Assign(targets=[target], value=value):
                         pairs = [(target, self._value(value))]
                     case ast.AnnAssign(target=target, annotation=kind, value=value):
-                        made = _annotated(kind)
-                        by_kind = self._instance(made) if made else None
-                        pairs = [(target, (self._value(value) if value else None) or by_kind)]
+                        made = _declared(kind, value)
+                        pairs = [(target, self._instance(made) if made else None)]
                     case ast.With() | ast.AsyncWith():
                         pairs = [(t, self._instance(m)) for t, m in _entered(child)]
                     case ast.Attribute(value=ast.Name(id=name), attr=attr) if (

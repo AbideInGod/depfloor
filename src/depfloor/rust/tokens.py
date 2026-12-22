@@ -60,12 +60,10 @@ def tokenize(source: str) -> Tokens:
             text = text.removeprefix("r#")
         elif kind == "sign" and text in "([{":
             opened.append({"(": ")", "[": "]", "{": "}"}[text])
-        elif (
-            kind == "sign"
-            and text in ")]}"
-            and (not opened or opened.pop() != text)
-            or text in "\"'"
-        ):
+        elif text in "\"'":  # It has no end. Looking for more would take forever.
+            tokens.reliable = False
+            return tokens
+        elif kind == "sign" and text in ")]}" and (not opened or opened.pop() != text):
             tokens.reliable = False
         tokens.append(Token(kind, text, start))
     tokens.reliable &= not opened
@@ -93,6 +91,8 @@ def use_tree(tokens: Tokens, index: int) -> tuple[list[tuple[tuple[str, ...], st
             found.append((full, name or full[-1], last))
 
     done = False
+    if index < len(tokens) and tokens[index].text == "::":
+        path = ("::",)  # surely another crate
     while index < len(tokens):
         text = tokens[index].text
         if text == ";":
@@ -120,7 +120,8 @@ def use_tree(tokens: Tokens, index: int) -> tuple[list[tuple[tuple[str, ...], st
             found.append((path, "*", index))
             done = True
         elif tokens[index].kind == "name":
-            path = (*path, text)
+            is_variable = tokens[index - 1].text == "$" and text != "crate"  # of a macro
+            path = (*path, f"${text}" if is_variable else text)
             last = index
         elif text not in ("::", "$"):
             break

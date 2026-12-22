@@ -13,7 +13,7 @@ from ..usage import Usage
 from .crate import Crate, RustSymbol
 from .project import RustDependency, RustProject
 from .registry import CrateRegistry
-from .usage import find_usages, test_files
+from .usage import find_usages, test_files, trait_functions
 
 
 class CrateReleases(Loaded[SemVer, Crate]):
@@ -21,7 +21,7 @@ class CrateReleases(Loaded[SemVer, Crate]):
 
     def __init__(self, dependency: RustDependency, registry: CrateRegistry) -> None:
         super().__init__()
-        self.name = dependency.package
+        self.name = dependency.label
         self.declared = dependency.declared
         self.registry = registry
         self.crate = dependency.name
@@ -44,9 +44,11 @@ def check(
     names = {d.name for d in dependencies}
     by_symbol: dict[RustSymbol, list[Usage]] = defaultdict(list)
     tests = set()
+    added: set[str] = set()
     for path in project.sources:
         try:
             tests |= test_files(path)
+            added |= trait_functions(path)
         except (OSError, RecursionError, MemoryError):
             continue  # Reported below.
     for path in project.sources:
@@ -58,6 +60,9 @@ def check(
             result.unparsed.append((path, str(exc)))
             continue
         for usage in usages:
+            parts = usage.symbol.path
+            if parts[-1] in added and len(parts) > 2 and parts[-2][:1].isupper():
+                continue  # A trait of the project may provide it.
             by_symbol[usage.symbol].append(usage)
     used = {s.path[0] for s, uses in by_symbol.items() if not all(u.guarded for u in uses)}
 
@@ -80,6 +85,6 @@ def check(
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         loaded = list(pool.map(load, dependencies))
-    ready = result.sort(zip((d.package for d in dependencies), loaded, strict=True))
+    ready = result.sort(zip((d.label for d in dependencies), loaded, strict=True))
     compare(by_symbol, ready, result, project.ignore, locate, between)
     return result

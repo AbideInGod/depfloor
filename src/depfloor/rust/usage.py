@@ -31,6 +31,22 @@ def test_files(path: Path) -> set[Path]:
     return found
 
 
+def trait_functions(path: Path) -> set[str]:
+    """What the traits of a file may add to types of other crates."""
+    tokens = tokenize(path.read_bytes().decode("utf-8", "replace"))
+    found = set()
+    for index, token in enumerate(tokens):
+        if token.kind != "name" or token.text != "trait":
+            continue
+        while index < len(tokens) and tokens[index].text not in ("{", ";"):
+            index += 1
+        last = closing(tokens, index) if index < len(tokens) else index
+        for position in range(index, min(last, len(tokens) - 1)):
+            if tokens[position].text in ("fn", "const", "type"):
+                found.add(tokens[position + 1].text)
+    return found
+
+
 def find_usages(path: Path, crates: Set[str]) -> list[Usage]:
     """``crates`` are the names of dependencies in the code."""
     return _Finder(path, path.read_bytes().decode("utf-8", "replace"), crates).usages
@@ -110,6 +126,7 @@ class _Finder:
         return found
 
     def _import(self, full: tuple[str, ...], name: str, index: int) -> None:
+        full = full[1:] if full[:1] == ("::",) else full
         head = full[0] if full else ""
         if head not in self.crates:
             if name != "*":
@@ -132,8 +149,8 @@ class _Finder:
             if token.kind != "name" or self.texts[index + 1] != "::":
                 continue
             before = self.texts[index - 1] if index else ""
-            if before == "." or (before == "::" and index > 1 and self.tokens[index - 2].text != ""
-                                 and self.tokens[index - 2].kind in ("name",)):  # fmt: skip
+            inside = before == "::" and index > 1 and self.tokens[index - 2].kind == "name"
+            if inside or before in (".", "$"):
                 continue
             path = [token.text]
             last = index

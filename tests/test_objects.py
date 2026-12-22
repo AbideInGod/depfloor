@@ -63,6 +63,12 @@ def test_attributes_and_arguments_of_objects(run):
         "    @staticmethod\n    def f(self): self.c.put()",
         "import lib\nclass A:\n    def __init__(self): self.c = lib.Client()\n"
         "class B:\n    def f(self): self.c.put()",
+        "import lib\nc: lib.Client = Mine()\nc.put()",
+        "import lib\nc = lib.Client()\nif type(c) is Mine: c.put()",
+        "import lib\ndef f():\n    c = lib.Client()\n    def g():\n        nonlocal c\n"
+        "        c = Other()\n    g()\n    c.put()",
+        "import lib\nclass A:\n    def __init__(self): self.c = lib.Client()\n"
+        "    def f(self): self.c.put()\ndef g(a): a.c = Other()",
         "import lib\nc = c()\nc.put()",
         "import lib\nlib = lib.Client()\nlib.put()",
     ],
@@ -102,3 +108,22 @@ def test_calls_inside_a_chain_are_still_checked(run):
     new = NEW.replace("a=1", "a=1, z=1")
     code = "import lib\nlib.Client(z=1).get()"
     assert symbols(run(code, lib(OLD, new))) == ["lib.Client(z=)"]
+
+
+SETS = "def fill(o, d):\n    for k in d: setattr(o, k, d[k])\n"
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        f"from .u import fill\n{OLD}    def more(self, **d): fill(self, d)\n",
+        f"def _setup(self): self.b = 1\n{OLD}    def more(self): _setup(self)\n",
+        f"import ext\n{OLD}    def more(self): ext.fill([self])\n",
+        "def _init(self): self.b = 1\nclass Client:\n    __init__ = _init\n",
+        "class Client:\n    @wrapped\n    def __init__(self): pass\n",
+    ],
+)
+def test_other_code_may_set_attributes(run, old):
+    packages = lib(old, NEW)
+    packages["lib"]["1.0"]["lib/u.py"] = SETS
+    assert symbols(run("import lib\nlib.Client().b", packages)) == []

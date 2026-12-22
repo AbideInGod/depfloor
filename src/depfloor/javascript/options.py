@@ -15,6 +15,7 @@ from .tokens import Tokens, closing, names_in_braces
 
 MAX_CALLS = 3  # functions that hand the object on to each other
 MAX_STEPS = 50  # files and variables to go through for one function
+MAX_WORK = 200  # functions to read for one option
 
 CONDITIONS = {"if", "while", "Boolean"}
 COMPARES = {"&&", "===", "!==", "==", "!="}
@@ -34,6 +35,7 @@ class Functions:
         self.tokens_of = tokens_of
         self.resolve = resolve
         self.stars_of = stars_of
+        self.work = 0
 
     def state(self, path: str, name: str, position: int, option: str) -> State:
         return self._all_read(self._exported(path, name, MAX_STEPS), position, option, MAX_CALLS)
@@ -127,6 +129,9 @@ class Functions:
         self, path: str, tokens: Tokens, start: int, position: int, option: str, calls: int
     ) -> State:
         """Whether the function whose parameters begin at ``start`` reads the option."""
+        self.work += 1
+        if self.work > MAX_WORK:
+            return State.UNKNOWN
         end = closing(tokens, start) if text_at(tokens, start) == "(" else start
         body = end + 1 + (text_at(tokens, end + 1) == "=>")
         if text_at(tokens, body) == "{":
@@ -185,6 +190,8 @@ class Functions:
         while index > 0 and text_at(tokens, index) != "(":
             position += text_at(tokens, index) == ","
             text = text_at(tokens, index)
+            if text == "...":
+                return State.UNKNOWN  # It stands for any number of arguments.
             index = tokens.opening.get(index, 0) if text in (")", "]", "}") else index
             index -= 1
         name = index - 1

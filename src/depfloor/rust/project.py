@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tomllib
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,7 @@ class RustDependency:
     name: str  # in the code
     package: str
     ranges: list[Range]
+    label: str  # in reports
 
     @property
     def has_floor(self) -> bool:
@@ -57,6 +59,16 @@ def entries(manifest: dict[str, Any]) -> Iterator[tuple[str, Any]]:
         yield from table(owner, "dependencies").items()
 
 
+def labels(manifest: dict[str, Any]) -> dict[str, str]:
+    """How to call each dependency: the package, unless several names stand for it."""
+    packages = {
+        name: str(value.get("package", name)) if isinstance(value, dict) else name
+        for name, value in entries(manifest)
+    }
+    shared = Counter(packages.values())
+    return {n: p if shared[p] == 1 else f"{p} (as {n})" for n, p in packages.items()}
+
+
 def _workspace(root: Path) -> dict[str, Any]:
     """The dependencies that members of the workspace can inherit."""
     for folder in (root, *root.parents):
@@ -78,6 +90,7 @@ def load_project(root: Path) -> RustProject:
         strings(config.get(key, []), f"depfloor.{key}") for key in ("ignore", "source", "exclude")
     )
     found: dict[str, RustDependency] = {}
+    called = labels(manifest)
     skipped = []
     inherited: dict[str, Any] | None = None
     for name, value in entries(manifest):
@@ -97,7 +110,14 @@ def load_project(root: Path) -> RustProject:
             continue
         local = name.replace("-", "_")
         package = str(details.get("package", name))
-        found.setdefault(local, RustDependency(local, package, [])).ranges.append(parsed)
+        known = found.setdefault(local, RustDependency(local, package, [], called[name]))
+        if known.package == package:
+            known.ranges.append(parsed)
+        else:
+            skipped.append((name, "stands for different packages on different platforms"))
+    ambiguous = {name.replace("-", "_") for name, why in skipped if why.startswith("stands")}
+    for name in ambiguous:
+        del found[name]
     return RustProject(
         root,
         list(found.values()),

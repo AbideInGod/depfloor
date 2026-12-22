@@ -36,7 +36,13 @@ MAX_COMPILED = 64 * 1024 * 1024  # of one compiled module, to look for names
 MAX_TOTAL_COMPILED = 256 * 1024 * 1024
 WORDS = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{2,}")
 # Cython may compress names, and these can add names that the file does not have.
-HIDES_NAMES = (b"decompress", b"__getattr__", b"import_star")
+# The modules of mypyc only load others, which have the names.
+HIDES_NAMES = (b"decompress", b"__getattr__", b"import_star", b"__mypyc")
+REEXPORTS = re.compile(  # __all__ of some other module, or of this one, changes
+    rb"""\.__all__\s*(?:\.\s*(?:append|extend|insert|remove)\b | \+?=(?!=) | \[)
+    | ["']__all__["']\s*\]""",
+    re.VERBOSE,
+)
 SHARED_LIBRARY = re.compile(r"\.(?:dll|dylib|so(?:\.\d+)*)$")
 
 Path = tuple[str, ...]
@@ -97,6 +103,10 @@ PLAIN_DECORATORS = {
     (("functools",), "total_ordering"),
 }  # fmt: skip
 DATACLASS = (("dataclasses",), "dataclass")
+READS_OBJECTS = {
+    "super", "isinstance", "type", "id", "repr", "str", "len", "hash", "iter", "bool", "list",
+    "tuple", "hasattr", "getattr", "callable",
+}  # fmt: skip
 # Their __new__ accepts anything, so that only __init__ matters.
 PLAIN_EXCEPTIONS = {
     BaseException, Exception, ArithmeticError, LookupError, KeyError, IndexError,
@@ -117,6 +127,7 @@ class Module:
     dynamic: bool = False
     compiled: bytes | None = None
     patches_classes: bool = False
+    handed_on: set[str] = field(default_factory=set)  # C in the statement `add_methods(C)`
     patched: set[str] = field(default_factory=set)  # x in `anything.x = ...`
 
     def bind(self, name: str, value: Binding) -> None:
@@ -187,6 +198,7 @@ class Package:
         self._compiled: dict[Path, Compiled] = {}
         self._modules: dict[Path, Module] = {}
         self._steps = 0
+        self._changes_exports: bool | None = None
         self._own: dict[int, set[str] | None] = {}  # see _assigned
         real = set()
         # .py before .pyi, so that real definitions are seen first.
@@ -216,6 +228,14 @@ class Package:
 
     # -- modules -----------------------------------------------------------
 
+    @property
+    def changes_exports(self) -> bool:
+        """Whether any code changes the ``__all__`` of a module from outside."""
+        if self._changes_exports is None:
+            every = (source for sources in self._sources.values() for source in sources)
+            self._changes_exports = any(b"__all__" in s and REEXPORTS.search(s) for s in every)
+        return self._changes_exports
+
     def has_module(self, name: Path) -> bool:
         return name in self._sources or name in self._opaque or name in self._directories
 
@@ -240,6 +260,8 @@ class Package:
                 _collect_dynamic(tree, module)
             except (SyntaxError, ValueError, RecursionError, MemoryError):
                 module.dynamic = True
+        if len(self._sources.get(name, [])) > 1:
+            module.exports = None  # A stub may be older than the module.
         return module
 
     def _lookup(self, module: Module, name: str, seen: set[Path]) -> tuple[State, Resolved]:
@@ -255,7 +277,8 @@ class Package:
                 unclear_star = True
                 continue
             source = self.module(star)
-            if source.exports is not None and name not in source.exports:
+            is_listed = source.exports is None or name in source.exports
+            if not is_listed and not self.changes_exports:
                 continue
             state, resolved = self._lookup(source, name, seen)
             if state is State.EXISTS:
@@ -396,6 +419,7 @@ class Package:
             or ref.module.dynamic
             or ref.module.patches_classes
             or name in ref.module.patched
+            or ref.node.name in ref.module.handed_on
         )
         bases = [b for b in self._bases(ref) if b is not object]
         for base in bases:
@@ -447,7 +471,7 @@ class Package:
         self._spend()
         key = id(ref.node)
         if key not in self._own:
-            self._own[key] = _assigned(ref.node)
+            self._own[key] = _assigned(ref)
         own = self._own[key]
         if own is not None and name in own:
             return State.EXISTS
@@ -464,7 +488,7 @@ class Package:
         """Whether any code may set the attribute on an object that it was given."""
         word = name.encode()
         pattern = re.compile(
-            rb"(?<!\bself)(?<!\bcls)\.%b\s*(?:=(?!=)|:[^=\n]*=|,)|setattr\([^()]*[\"']%b[\"']"
+            rb"(?<!\bself)(?<!\bcls)\.%b\s*(?:=(?!=)|:[^=\n]{0,200}=|,)|setattr\([^()]*[\"']%b[\"']"
             % (re.escape(word), re.escape(word))
         )
         return any(
@@ -551,9 +575,48 @@ def _returns_self(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     )
 
 
-def _assigned(node: ast.ClassDef) -> set[str] | None:
+def _hands_on(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Whether other code gets ``self`` from the method, and could give it attributes."""
+    every = [*method.args.posonlyargs, *method.args.args]
+    if not every:
+        return bool(method.args.vararg)
+    own = every[0].arg
+    harmless: set[ast.AST] = set()
+    for child in ast.walk(method):
+        match child:
+            case ast.Attribute(value=ast.Name() as value):
+                harmless.add(value)
+            case ast.Return(value=ast.Name() as value) | ast.Yield(value=ast.Name() as value):
+                harmless.add(value)
+            case ast.Compare(left=left, comparators=others):
+                harmless.update([left, *others])
+            case ast.FormattedValue(value=value):
+                harmless.add(value)
+            case ast.Call(func=ast.Name(id=name), args=args) if name in READS_OBJECTS:
+                harmless.update(args)
+    return any(
+        isinstance(n, ast.Name) and n.id == own and n not in harmless for n in ast.walk(method)
+    )
+
+
+def _assigned(ref: ClassRef) -> set[str] | None:
     """The attributes that methods assign on ``self``, or None if some have unclear names."""
+    node = ref.node
     found = set()
+    for stmt in node.body:
+        match stmt:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                names = {(dotted(d) or ("",))[-1] for d in stmt.decorator_list}
+                if names & {"staticmethod", "classmethod"}:
+                    continue
+                wrapped = stmt.name in ("__init__", "__post_init__") and names - {"overload"}
+                if wrapped or _hands_on(stmt):
+                    return None
+            case ast.Assign(value=ast.Name(id=name)):
+                # `__init__ = _init`, with a function from elsewhere.
+                options = ref.module.bindings.get(name, [])
+                if any(isinstance(o, (ast.FunctionDef, Target)) for o in options):
+                    return None
     for child in ast.walk(node):
         if isinstance(child, ast.Attribute):
             if child.attr in ("__dict__", "__setattr__", "__setstate__"):
@@ -734,6 +797,8 @@ def _collect_dynamic(tree: ast.Module, module: Module) -> None:
             case ast.Assign(targets=[ast.Name(id="__all__")], value=ast.List() | ast.Tuple()):
                 if mentions == 1 and len(module.bindings["__all__"]) == 1:
                     module.exports = _strings(stmt.value)
+            case ast.Expr(value=ast.Call(args=args)):
+                module.handed_on.update(a.id for a in args if isinstance(a, ast.Name))
     harmless = _read_only_namespaces(tree)
     stack: list[tuple[ast.AST, bool]] = [(tree, False)]
     while stack:

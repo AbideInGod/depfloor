@@ -15,8 +15,11 @@ ASSIGNS = {
     "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "&&=", "||=", "??=", "++", "--",
 }  # fmt: skip
 # Functions that only read what they are given, or that wrap it for reading.
+# Only the helpers of compilers: others may have any name that begins like theirs.
 READERS = re.compile(
-    r"_?_?(?:interop\w*|import(?:Star|Default)|toESM|exportStar|export|reExport)\w*"
+    r"_?_?(?:interop(?:(?:_?[Rr]equire_?)?(?:_?[Dd]efault|_?[Ww]ildcard)|Namespace)"
+    r"(?:Legacy|Compat|Default)?|import(?:Star|Default)|toESM|exportStar|_?export_star|export"
+    r"|reExport)(?:\$?\d+)?"
 )
 STATEMENTS = {"if", "for", "while", "switch", "catch", "with"}
 
@@ -186,11 +189,31 @@ def changes_unnamed(tokens: Tokens) -> bool:
 def uses_this(tokens: Tokens) -> bool:
     """Whether code outside of functions uses ``this``, which is the same as ``exports``."""
     functions: list[bool] = []
+    classes: list[bool] = []
+    # Variables that hold `this`, as in `var self = this`.
+    held = {"this"} | {
+        text_at(tokens, i - 2)
+        for i, t in enumerate(tokens)
+        if t.text == "this" and text_at(tokens, i - 1) == "=" and text_at(tokens, i + 1) != "."
+    }
     for index, token in enumerate(tokens):
         if token.kind == "sign" and token.text == "{":
             functions.append(_opens_function(tokens, index))
+            classes.append(_opens_class(tokens, index))
         elif token.kind == "sign" and token.text == "}" and functions:
             functions.pop()
+            classes.pop()
+        elif token.kind == "name" and token.text in held and any(functions):
+            # In lib.f(), `this` is lib. Names that are written out are looked for elsewhere.
+            if text_at(tokens, index - 1) in (".", "?.") or any(classes):
+                continue
+            after = text_at(tokens, index + 1)
+            if after == "[" and text_at(tokens, closing(tokens, index + 1) + 1) in ASSIGNS:
+                return True
+            called = text_at(tokens, index - 2)
+            is_first = text_at(tokens, index - 1) == "(" and after == ","
+            if is_first and called not in ("call", "apply", "bind"):
+                return True  # Object.assign(this, ...)
         elif token.kind == "name" and token.text == "this" and not any(functions):
             before, after = text_at(tokens, index - 1), text_at(tokens, index + 1)
             helper = after == "&&" or (before == "&&" and after in (".", "?."))
@@ -209,10 +232,14 @@ def uses_this(tokens: Tokens) -> bool:
     return False
 
 
+def _opens_class(tokens: Tokens, index: int) -> bool:
+    """Whether this is the brace of ``class A {`` or ``class A extends B {``."""
+    return "class" in (text_at(tokens, i) for i in range(index - 6, index))
+
+
 def _opens_function(tokens: Tokens, index: int) -> bool:
     if text_at(tokens, index - 1) != ")":
-        # class A { ... } or class A extends B { ... }
-        return "class" in (text_at(tokens, i) for i in range(index - 6, index))
+        return _opens_class(tokens, index)
     start = tokens.opening.get(index - 1, 0)
     before = text_at(tokens, start - 1)
     return before not in STATEMENTS and before != ""

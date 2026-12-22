@@ -26,7 +26,7 @@ from .check import Result, suggested_floors
 from .javascript.project import SECTIONS, read_manifest
 from .javascript.semver import Range, SemVer
 from .metadata import ProjectError, poetry_versions, read_metadata, read_pyproject, strings, table
-from .rust.project import entries, read_cargo
+from .rust.project import entries, labels, read_cargo
 from .rust.registry import parse_requirement
 
 MAX_FILE = 1024 * 1024
@@ -410,12 +410,14 @@ def _npm_options(declared: str, floor: Any, versions: list[Any]) -> list[str]:
 
 
 def _cargo_ranges(copy: Path) -> list[tuple[str, Any]] | None:
-    """The package of each dependency, and everything that is declared about it."""
+    """The label of each dependency, and everything that is declared about it."""
     found = []
     try:
-        for name, value in entries(read_cargo(copy)):
+        manifest = read_cargo(copy)
+        called = labels(manifest)
+        for name, value in entries(manifest):
             details = value if isinstance(value, dict) else {"version": value}
-            found.append((str(details.get("package", name)), details))
+            found.append((called[name], details))
     except ProjectError:
         return None
     return found

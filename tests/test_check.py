@@ -603,3 +603,26 @@ def test_star_imports_only_bring_what_all_lists(run, exports: str, found: list[s
 
     versions = {"1.0": files(exports), "2.0": files('__all__ = ["f", "g"]')}
     assert symbols(run("import lib\nlib.f()\nlib.g()\n", {"lib": versions})) == found
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"lib/a.pyi": '__all__ = ["f"]\ndef f(): ...\n'},
+        {"lib/b.py": "from . import a\na.__all__.append('g')\n"},
+        {"lib/b.py": "globals()['__all__'] += ['g']\n"},
+    ],
+)
+def test_lists_of_names_that_may_be_wrong(run, more: dict[str, str]) -> None:
+    listed = '["f", "g"]' if "lib/a.pyi" in more else '["f"]'
+    module = f"def f(): pass\ndef g(): pass\n__all__ = {listed}\n"
+    old = {"lib/__init__.py": "from .a import *\n", "lib/a.py": module, **more}
+    new = {"lib/__init__.py": "def g(): pass\n"}
+    assert symbols(run("import lib\nlib.g()\n", {"lib": {"1.0": old, "2.0": new}})) == []
+
+
+@pytest.mark.parametrize("call", ["add(C)", "tools.add(C, 1)"])
+def test_functions_may_add_to_a_class(run, call: str) -> None:
+    old, new = f"class C: pass\n{call}\n", "class C:\n    def f(self): pass\n"
+    versions = {"1.0": {"lib/__init__.py": old}, "2.0": {"lib/__init__.py": new}}
+    assert symbols(run("import lib\nlib.C.f\n", {"lib": versions})) == []
