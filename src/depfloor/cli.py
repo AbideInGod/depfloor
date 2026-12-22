@@ -42,6 +42,12 @@ def main(argv: list[str] | None = None) -> int:
         help="do not search for the release that added or removed each symbol (fewer downloads)",
     )
     parser.add_argument(
+        "--between",
+        action="store_true",
+        help="also check releases between the ends of each range, one per minor version "
+        "(more downloads)",
+    )
+    parser.add_argument(
         "--fix",
         action="store_true",
         help="raise the lower bounds that are too low, in the files that declare them",
@@ -92,11 +98,11 @@ def _check(root: Path, language: str, args: argparse.Namespace) -> Result:
         if not js_project.sources:
             raise ProjectError('no source files found; set "depfloor": {"source": [...]}')
         registry = Registry(args.index_url or DEFAULT_REGISTRY)
-        return javascript_check.check(js_project, registry, locate)
+        return javascript_check.check(js_project, registry, locate, args.between)
     project = load_project(root)
     if not project.sources:
         raise ProjectError("no source files found; set tool.depfloor.source")
-    return check(project, Index(args.index_url or DEFAULT_INDEX), locate)
+    return check(project, Index(args.index_url or DEFAULT_INDEX), locate, args.between)
 
 
 def _run(args: argparse.Namespace) -> int:

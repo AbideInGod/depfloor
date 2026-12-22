@@ -159,7 +159,7 @@ def changes_unnamed(tokens: Tokens) -> bool:
             if not is_require and before != "function":
                 return True
         elif token.text == "require" and after == "." and inner:
-            if inner.text in ("cache", "context") or (inner.text == "main" and is_used):
+            if inner.text in ("cache", "context", "main") and (is_used or inner.text != "main"):
                 return True
         elif token.text == "module" and before not in (".", "?.") and after == "." and inner:
             if is_used and inner.text in ("parent", "children", "constructor"):
@@ -173,9 +173,10 @@ def changes_unnamed(tokens: Tokens) -> bool:
             if token.text == "import":
                 return True
             target = text_at(tokens, index - 2)
-            if before == "=" and text_at(tokens, index - 3) != "." and target.isidentifier():
-                if text_at(tokens, end + 1) not in (".", "[", "(") and only_read(tokens, target):
-                    continue
+            is_variable = before == "=" and text_at(tokens, index - 3) != "."
+            is_variable &= target.isidentifier() and text_at(tokens, end + 1) not in (".", "[", "(")
+            if is_variable and only_read(tokens, target):
+                continue
             alone = before in (";", "}", "{", "") and text_at(tokens, end + 1) in (";", "}")
             if before != "return" and not alone and not is_harmless(tokens, index, end):
                 return True

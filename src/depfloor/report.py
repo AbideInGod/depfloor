@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 from pathlib import Path
+from typing import Any
 
 from .check import Finding, Result, suggested_floors
 from .fix import Change
@@ -22,6 +23,11 @@ def printable(line: str) -> str:
     return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in line)
 
 
+def _some(versions: list[Any]) -> str:
+    more = f" and {len(versions) - 3} more" if len(versions) > 3 else ""
+    return ", ".join(map(str, versions[:3])) + more
+
+
 def _explain(finding: Finding) -> str:
     where = f"{finding.package} {finding.broken}"
     if finding.kind == "too-new":
@@ -29,6 +35,12 @@ def _explain(finding: Finding) -> str:
         if finding.floor and not finding.boundary:
             return text + f"; added in {finding.floor} or earlier"
         return text + (f"; added in {finding.boundary}" if finding.boundary else "")
+    if finding.kind == "gap":
+        text = f"{finding.symbol} does not exist in {finding.package} {_some(finding.where)}"
+        return f"{text}, which `{finding.declared}` allows; older and newer releases have it"
+    if finding.kind == "passing":
+        text = f"{finding.symbol} exists in {finding.package} {_some(finding.where)}, but neither"
+        return f"{text} in the oldest nor in the newest release that `{finding.declared}` allows"
     text = f"{finding.symbol} no longer exists in {where}, which `{finding.declared}` allows"
     return text + (f"; removed in {finding.boundary}" if finding.boundary else "")
 
@@ -50,6 +62,9 @@ def text(result: Result, root: Path, verbose: bool = False) -> str:
         lines.append("")
     if verbose:
         lines += [f"checked {name} {low} .. {high}" for name, low, high in result.checked]
+        for name, versions in sorted(result.between.items()):
+            if versions:
+                lines.append(f"also checked {name} {', '.join(map(str, versions))}")
         lines += [f"not imported, or only with a guard: {name}" for name in result.unused]
     lines += [f"skipped {name}: {reason}" for name, reason in result.skipped]
     lines += [f"failed {name}: {reason}" for name, reason in result.failed]
@@ -84,6 +99,7 @@ def as_json(result: Result, root: Path) -> str:
                     "broken_version": str(f.broken),
                     "working_version": str(f.works),
                     "boundary_version": str(f.boundary) if f.boundary else None,
+                    "versions_between": [str(v) for v in f.where],
                     "usages": [
                         {"path": _relative(u.path, root), "line": u.line, "column": u.column}
                         for u in f.usages

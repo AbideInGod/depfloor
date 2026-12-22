@@ -54,7 +54,9 @@ def truth(module: str, attrs: list[str], keyword: str | None) -> str:
     except BaseException:
         return "untestable"
     path = module
-    for attr in attrs:
+    for position, attr in enumerate(attrs):
+        if attr == "()":
+            return truth_of_instance(found, attrs[position + 1 :], keyword)
         path += f".{attr}"
         try:
             found = getattr(found, attr)
@@ -75,6 +77,27 @@ def truth(module: str, attrs: list[str], keyword: str | None) -> str:
         return "exists"
     variadic = any(p.kind.name == "VAR_KEYWORD" for p in parameters.values())
     return "untestable" if variadic else "missing"
+
+
+def truth_of_instance(kind: object, attrs: list[str], keyword: str | None) -> str:
+    """Only for classes that can be created without arguments, and one attribute."""
+    attrs = [attr for attr in attrs if attr not in ("with", "async with")]
+    if not isinstance(kind, type) or len(attrs) != 1 or keyword is not None:
+        return "untestable"
+    try:
+        found = kind()
+    except BaseException:
+        # What the class has, its instances have. What it lacks, they may still have.
+        return "exists" if hasattr(kind, attrs[0]) else "untestable"
+    if type(found) is not kind:
+        return "untestable"
+    try:
+        getattr(found, attrs[0])
+    except AttributeError:
+        return "missing"
+    except BaseException:
+        return "untestable"
+    return "exists"
 
 
 def answer_truth() -> None:

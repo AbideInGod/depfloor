@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .api import Symbol, dotted, is_type_checking, names_in
+from .api import AENTER, CALL, ENTER, Symbol, dotted, is_type_checking, names_in
 
 IGNORE_COMMENT = re.compile(r"#\s*depfloor:\s*ignore\b")
 # Conditions that suggest the author already handles several versions.
@@ -35,14 +35,33 @@ class Usage:
     guarded: bool = False  # the author handles its absence, or told us to ignore it
 
 
+@dataclass(frozen=True)
+class Made:
+    """An instance of the class at ``path``, which is looked up when it is needed."""
+
+    path: tuple[str, ...]
+    entered: str | None = None  # ENTER or AENTER, if it is what `with` gives
+
+
+@dataclass
+class Self:
+    """The first parameter of a method, with what the class assigns to its attributes."""
+
+    members: dict[str, Symbol | None]
+
+
+Bound = Symbol | Made | Self | None
+
+
 @dataclass
 class Scope:
     """Names bound in one scope; ``None`` means bound to something else."""
 
-    names: dict[str, Symbol | None] = field(default_factory=dict)
+    names: dict[str, Bound] = field(default_factory=dict)
     is_class: bool = False
+    members: dict[str, Symbol | None] = field(default_factory=dict)  # of a class
 
-    def bind(self, name: str, symbol: Symbol | None) -> None:
+    def bind(self, name: str, symbol: Bound) -> None:
         if name in self.names and self.names[name] != symbol:
             symbol = None
         self.names[name] = symbol
@@ -153,13 +172,52 @@ def _local_nodes(roots: Iterable[ast.AST]) -> Iterator[ast.AST]:
         stack.extend(ast.iter_child_nodes(node))
 
 
+def _annotated(node: ast.expr | None) -> Made | None:
+    """The class in an annotation such as ``lib.Client | None``."""
+    match node:
+        case ast.Constant(value=str() as text):
+            try:
+                return _annotated(ast.parse(text, mode="eval").body)
+            except (SyntaxError, ValueError):
+                return None
+        case ast.BinOp(op=ast.BitOr(), left=left, right=ast.Constant(value=None)):
+            return _annotated(left)
+        case ast.BinOp(op=ast.BitOr(), left=ast.Constant(value=None), right=right):
+            return _annotated(right)
+        case ast.Subscript(value=wrapper, slice=inner) if path := dotted(wrapper):
+            if path[-1] == "Optional":
+                return _annotated(inner)
+            if path[-1] == "Annotated" and isinstance(inner, ast.Tuple) and inner.elts:
+                return _annotated(inner.elts[0])
+        case ast.Name() | ast.Attribute() if path := dotted(node):
+            return Made(path)
+    return None
+
+
+def _made(value: ast.expr | None) -> Made | None:
+    """What an expression such as ``lib.Client()`` makes, if it is a class."""
+    if isinstance(value, ast.Await):
+        return None
+    path = dotted(value.func) if isinstance(value, ast.Call) else None
+    return Made(path) if path else None
+
+
+def _entered(node: ast.With | ast.AsyncWith) -> Iterator[tuple[ast.expr, Made]]:
+    for item in node.items:
+        made = _made(item.context_expr)
+        if made and item.optional_vars:
+            entered = ENTER if isinstance(node, ast.With) else AENTER
+            yield item.optional_vars, replace(made, entered=entered)
+
+
 def _scope(body: Iterable[ast.AST], args: ast.arguments | None = None) -> Scope:
     scope = Scope()
     if args:
         every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
         for arg in every:
             if arg:
-                scope.bind(arg.arg, None)
+                is_one = arg not in (args.vararg, args.kwarg)
+                scope.bind(arg.arg, _annotated(arg.annotation) if is_one else None)
     outer: set[str] = set()
     last_star = 0
     imported_at: dict[str, int] = {}
@@ -182,6 +240,19 @@ def _scope(body: Iterable[ast.AST], args: ast.arguments | None = None) -> Scope:
             case ast.Assign(value=ast.Constant(value=None), targets=targets):
                 # `lib = None` after a failed import does not make `lib` something else.
                 fallbacks.update(targets)
+            case ast.Assign(value=value, targets=[ast.Name(id=name) as target]) if made := _made(
+                value
+            ):
+                scope.bind(name, made)
+                fallbacks.add(target)
+            case ast.AnnAssign(target=ast.Name(id=name) as target, annotation=kind, value=value):
+                scope.bind(name, _annotated(kind) or _made(value))
+                fallbacks.add(target)
+            case ast.With() | ast.AsyncWith():
+                for variable, made in _entered(node):
+                    if isinstance(variable, ast.Name):
+                        scope.bind(variable.id, made)
+                        fallbacks.add(variable)
             case ast.Name(ctx=ast.Store() | ast.Del()):
                 scope.bind(node.id, None)
             case ast.ExceptHandler(name=str() as name):
@@ -200,6 +271,18 @@ def _scope(body: Iterable[ast.AST], args: ast.arguments | None = None) -> Scope:
     return scope
 
 
+def _self_name(node: ast.AST) -> str | None:
+    """The name of ``self`` in a method."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    if any(
+        (dotted(d) or ("",))[-1] in ("staticmethod", "classmethod") for d in node.decorator_list
+    ):
+        return None
+    positional = [*node.args.posonlyargs, *node.args.args]
+    return positional[0].arg if positional else None
+
+
 class _Finder(ast.NodeVisitor):
     def __init__(self, path: Path, tree: ast.Module, flags: Set[str]) -> None:
         self.path = path
@@ -207,6 +290,19 @@ class _Finder(ast.NodeVisitor):
         self.flags, self.modules = _visible_flags(tree, flags)
         self.usages: list[Usage] = []
         self.guarded = 0
+        # Attributes that this file sets itself, and what may also be a subclass.
+        self.stored = {
+            n.attr
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load)
+        }
+        self.narrowed = {
+            dotted(n.args[0])
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and n.args
+            and (dotted(n.func) or ("",))[-1] in ("isinstance", "issubclass", "cast")
+        } | {dotted(n.subject) for n in ast.walk(tree) if isinstance(n, ast.Match)}
         self.scopes = [_scope(tree.body)]
         for node in ast.walk(tree):
             if isinstance(node, ast.Global):
@@ -226,16 +322,100 @@ class _Finder(ast.NodeVisitor):
         self.usages.append(Usage(symbol, self.path, *position, bool(self.guarded)))
 
     def _symbol(self, node: ast.expr) -> Symbol | None:
-        path = dotted(node)
-        if path is None:
-            return None
-        for depth, scope in enumerate(reversed(self.scopes)):
-            if scope.is_class and depth:
-                continue
-            if path[0] in scope.names:
-                base = scope.names[path[0]]
-                return base and Symbol(base.module, base.attrs + path[1:])
+        match node:
+            case ast.Name(id=name):
+                found = self._bound(name)
+                return found if isinstance(found, Symbol) else None
+            case ast.Attribute(value=ast.Name(id=name), attr=attr) if isinstance(
+                found := self._bound(name), Self
+            ):
+                return found.members.get(attr) if (name, attr) not in self.narrowed else None
+            case ast.Attribute(value=value, attr=attr):
+                base = self._symbol(value)
+                if base and CALL in base.attrs and attr in self.stored:
+                    return None
+                return base and Symbol(base.module, (*base.attrs, attr))
+            case ast.Call(func=function):
+                base = self._symbol(function)
+                return base and base.attrs and Symbol(base.module, (*base.attrs, CALL)) or None
         return None
+
+    def _bound(self, name: str) -> Symbol | Self | None:
+        for depth, scope in enumerate(reversed(self.scopes)):
+            if (scope.is_class and depth) or name not in scope.names:
+                continue
+            found = scope.names[name]
+            if not isinstance(found, Made):
+                return found
+            if (name,) in self.narrowed:
+                return None
+            # Look the class up where the variable is, but not in a loop like `x = x()`.
+            scope.names[name] = None
+            hidden = self.scopes[len(self.scopes) - depth :]
+            del self.scopes[len(self.scopes) - depth :]
+            symbol = self._instance(found)
+            self.scopes += hidden
+            scope.names[name] = found
+            return symbol
+        return None
+
+    def _instance(self, made: Made) -> Symbol | None:
+        value: ast.expr = ast.Name(made.path[0])
+        for attr in made.path[1:]:
+            value = ast.Attribute(value, attr)
+        symbol = self._symbol(value)
+        if not symbol or not symbol.attrs or CALL in symbol.attrs:
+            return None
+        entered = (made.entered,) if made.entered else ()
+        return Symbol(symbol.module, (*symbol.attrs, CALL, *entered))
+
+    def _members(self, node: ast.ClassDef, scope: Scope) -> dict[str, Symbol | None]:
+        """What the attributes of ``self`` are, if every assignment agrees."""
+        found: dict[str, Symbol | None] = {}
+
+        def add(name: str, symbol: Symbol | None) -> None:
+            found[name] = symbol if found.get(name, symbol) == symbol else None
+
+        for name, bound in scope.names.items():
+            if isinstance(bound, Made):
+                add(name, self._instance(bound))
+        for method in node.body:
+            own = _self_name(method)
+            if own is None or not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            self.scopes.append(_scope(method.body, method.args))
+            known: set[ast.AST] = set()
+            for child in ast.walk(method):
+                pairs: list[tuple[ast.expr, Symbol | None]] = []
+                match child:
+                    case ast.Assign(targets=targets, value=ast.Constant(value=None)):
+                        known.update(targets)
+                    case ast.Assign(targets=[target], value=value):
+                        pairs = [(target, self._value(value))]
+                    case ast.AnnAssign(target=target, annotation=kind, value=value):
+                        made = _annotated(kind)
+                        by_kind = self._instance(made) if made else None
+                        pairs = [(target, (self._value(value) if value else None) or by_kind)]
+                    case ast.With() | ast.AsyncWith():
+                        pairs = [(t, self._instance(m)) for t, m in _entered(child)]
+                    case ast.Attribute(value=ast.Name(id=name), attr=attr) if (
+                        name == own and child not in known and not isinstance(child.ctx, ast.Load)
+                    ):
+                        add(attr, None)
+                for target, symbol in pairs:
+                    match target:
+                        case ast.Attribute(value=ast.Name(id=name), attr=attr) if name == own:
+                            add(attr, symbol)
+                            known.add(target)
+            self.scopes.pop()
+        return found
+
+    def _value(self, value: ast.expr) -> Symbol | None:
+        """What an attribute becomes, if it is an instance."""
+        if made := _made(value):
+            return self._instance(made)
+        symbol = self._symbol(value) if isinstance(value, ast.Name) else None
+        return symbol if symbol and CALL in symbol.attrs else None
 
     def _is_guard(self, test: ast.expr) -> bool:
         for node in ast.walk(test):
@@ -353,7 +533,11 @@ class _Finder(ast.NodeVisitor):
             for arg in every:
                 self._annotation(arg.annotation if arg else None)
             self._annotation(node.returns)
-            self.scopes.append(_scope(node.body, args))
+            scope = _scope(node.body, args)
+            own = _self_name(node) if self.scopes[-1].is_class else None
+            if own and scope.names.get(own) is None:
+                scope.names[own] = Self(self.scopes[-1].members)
+            self.scopes.append(scope)
             self._block(node.body)
         self.scopes.pop()
 
@@ -364,6 +548,7 @@ class _Finder(ast.NodeVisitor):
             self.visit(expr)
         scope = _scope(node.body)
         scope.is_class = True
+        scope.members = self._members(node, scope)
         self.scopes.append(scope)
         self._block(node.body)
         self.scopes.pop()
@@ -372,10 +557,15 @@ class _Finder(ast.NodeVisitor):
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         symbol = self._symbol(node) if isinstance(node.ctx, ast.Load) else None
-        if symbol:
-            self._record(symbol, node)
-        else:
+        if not symbol:
             self.visit(node.value)
+            return
+        self._record(symbol, node)
+        value: ast.expr = node
+        while isinstance(value, ast.Attribute):
+            value = value.value
+        if not isinstance(value, ast.Name):  # lib.Client(option=1).get
+            self.visit(value)
 
     def visit_Call(self, node: ast.Call) -> None:
         symbol = self._symbol(node.func)

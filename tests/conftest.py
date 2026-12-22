@@ -54,6 +54,7 @@ def run(tmp_path: Path):
         packages: dict[str, dict[str, dict[str, str]]],
         dependencies: str = '"lib>=1"',
         extra: str = "",
+        between: bool = False,
     ) -> Result:
         (tmp_path / "pyproject.toml").write_text(
             f'[project]\nname = "app"\nversion = "0"\nrequires-python = ">=3.10"\n'
@@ -61,7 +62,8 @@ def run(tmp_path: Path):
             encoding="utf-8",
         )
         (tmp_path / "app.py").write_text(code, encoding="utf-8")
-        return check(load_project(tmp_path), FakeIndex(packages))  # type: ignore[arg-type]
+        index = FakeIndex(packages)
+        return check(load_project(tmp_path), index, between=between)  # type: ignore[arg-type]
 
     return runner
 

@@ -19,6 +19,7 @@ from .usage import Usage, find_flags, find_usages
 
 MAX_LOCATE = 40  # releases to look at for one finding
 MAX_UNCLEAR = 10  # releases between the last without and the first with a symbol
+MAX_BETWEEN = 40  # releases to look at between the ends of one range
 UNPARSABLE = (OSError, SyntaxError, ValueError, RecursionError, MemoryError)
 
 
@@ -29,12 +30,15 @@ class Finding:
     package: str
     declared: str
     symbol: Any
-    kind: str  # "too-new": missing at the floor. "removed": missing at the newest.
+    # "too-new": missing at the floor. "removed": missing at the newest.
+    # "gap": only missing in between. "passing": only there in between.
+    kind: str
     broken: Any  # versions, as the language defines them
     works: Any
     boundary: Any | None  # first version with (or, if removed, without) the symbol
     usages: list[Usage]
     floor: Any | None = None  # if too new: the first version that surely has the symbol
+    where: list[Any] = field(default_factory=list)  # versions in between that differ
 
 
 @dataclass
@@ -46,6 +50,7 @@ class Result:
     failed: list[tuple[str, str]] = field(default_factory=list)
     unparsed: list[tuple[Path, str]] = field(default_factory=list)
     versions: dict[str, list[Any]] = field(default_factory=dict)  # allowed, sorted
+    between: dict[str, list[Any]] = field(default_factory=dict)  # also looked at
 
     def sort(
         self, loaded: Iterable[tuple[str, Releases | Exception | str | None]]
@@ -79,11 +84,29 @@ class Releases(Protocol):
 
     def package(self, version: Any, /) -> Answers: ...
 
+    def load(self, version: Any, /) -> Answers: ...
 
-class PythonReleases:
+
+class Loaded[V, P]:
+    """Keeps the packages that were read, as most are needed more than once."""
+
+    def __init__(self) -> None:
+        self._packages: dict[V, P] = {}
+
+    def load(self, version: V) -> P:
+        raise NotImplementedError
+
+    def package(self, version: V) -> P:
+        if version not in self._packages:
+            self._packages[version] = self.load(version)
+        return self._packages[version]
+
+
+class PythonReleases(Loaded[Version, Package]):
     """The versions of one dependency that its declared range allows."""
 
     def __init__(self, dependency: Dependency, index: Index) -> None:
+        super().__init__()
         self.name = dependency.name
         self.declared = dependency.declared
         self.index = index
@@ -92,7 +115,6 @@ class PythonReleases:
             v: available[v] for v in dependency.allowed(available)
         }
         self.versions = list(self.archives)
-        self._packages: dict[Version, Package] = {}
 
     def top_level(self) -> tuple[set[str], set[str]]:
         """Importable names at both ends, with as little downloading as possible.
@@ -108,17 +130,13 @@ class PythonReleases:
             regular = package.regular if regular is None else regular & package.regular
         return found, regular or set()
 
-    def package(self, version: Version) -> Package:
-        if version not in self._packages:
-            archive = self.archives[version]
-            data = self.index.fetch(archive)
-            self._packages[version] = (
-                read_wheel(data) if archive.is_wheel else read_sdist(data, archive.filename)
-            )
-        return self._packages[version]
+    def load(self, version: Version) -> Package:
+        archive = self.archives[version]
+        data = self.index.fetch(archive)
+        return read_wheel(data) if archive.is_wheel else read_sdist(data, archive.filename)
 
 
-def check(project: Project, index: Index, locate: bool = True) -> Result:
+def check(project: Project, index: Index, locate: bool = True, between: bool = False) -> Result:
     result = Result(skipped=list(project.skipped))
     by_symbol: dict[Symbol, list[Usage]] = defaultdict(list)
     flags: set[str] = set()
@@ -189,7 +207,7 @@ def check(project: Project, index: Index, locate: bool = True) -> Result:
         loaded = list(pool.map(load, list(pool.map(find, dependencies))))
 
     ready = result.sort(zip((d.name for d in dependencies), loaded, strict=True))
-    compare(by_symbol, ready, result, project.ignore, locate)
+    compare(by_symbol, ready, result, project.ignore, locate, between)
     return result
 
 
@@ -199,8 +217,9 @@ def compare(
     result: Result,
     ignore: set[str],
     locate: bool,
+    between: bool = False,
 ) -> None:
-    """Add a finding for each symbol that only one end of a range has."""
+    """Add a finding for each symbol that only some releases in a range have."""
     for symbol, usages in by_symbol.items():
         hits = [f for r in ready if (f := _compare(r, symbol, usages))]
         sources = sum(
@@ -210,15 +229,84 @@ def compare(
         # Two distributions can share a namespace; then we cannot tell who is at fault.
         if len(hits) == 1 and sources == 1:
             result.findings.append(hits[0])
+    if between:
+        for releases in ready:
+            _look_between(releases, by_symbol, ready, result)
 
     result.findings = _unhandled(_without_consequences(result.findings), ignore)
     if locate:
         by_name = {r.name: r for r in ready}
         for finding in result.findings:
-            _locate(by_name[finding.package], finding)
+            if finding.kind in ("too-new", "removed"):
+                _locate(by_name[finding.package], finding)
     result.findings.sort(key=lambda f: (f.package, f.kind, str(f.symbol)))
     result.checked.sort()
     result.skipped.sort()
+
+
+def _between(versions: list[Any]) -> list[Any]:
+    """The last release of each minor series, but not the ends of the range."""
+    last = {tuple(v.release[:2]): v for v in versions}
+    found = [v for v in last.values() if v not in (versions[0], versions[-1])]
+    if len(found) > MAX_BETWEEN:
+        found = [found[i * len(found) // MAX_BETWEEN] for i in range(MAX_BETWEEN)]
+    return found
+
+
+def _look_between(
+    releases: Releases,
+    by_symbol: Mapping[Any, list[Usage]],
+    ready: list[Releases],
+    result: Result,
+) -> None:
+    """Add what both ends agree on, but not the releases in between."""
+    first, last = releases.package(releases.versions[0]), releases.package(releases.versions[-1])
+    others = [
+        r.package(v)
+        for r in ready
+        if r is not releases
+        for v in r.versions[:: len(r.versions) - 1 or 1]
+    ]
+    agreed: dict[Any, State] = {}
+    for symbol, usages in by_symbol.items():
+        state = first.state(symbol)
+        if state is State.UNKNOWN or state is not last.state(symbol):
+            continue
+        if all(u.guarded for u in usages) or any(o.state(symbol) is State.EXISTS for o in others):
+            continue
+        agreed[symbol] = state
+
+    def differing(version: Any) -> set[Any] | None:
+        try:
+            package = releases.load(version)
+        except (PackageIndexError, ArchiveError):
+            return None
+        opposite = {State.EXISTS: State.MISSING, State.MISSING: State.EXISTS}
+        return {s for s, state in agreed.items() if package.state(s) is opposite[state]}
+
+    versions = _between(releases.versions) if agreed else []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        answers = list(zip(versions, pool.map(differing, versions), strict=True))
+    result.between[releases.name] = [v for v, found in answers if found is not None]
+    for version, found in answers:
+        if found is None:
+            result.skipped.append((f"{releases.name} {version}", "cannot be read"))
+    for symbol, state in agreed.items():
+        where = [v for v, found in answers if found and symbol in found]
+        if not where:
+            continue
+        finding = Finding(
+            releases.name,
+            releases.declared,
+            symbol,
+            "gap" if state is State.EXISTS else "passing",
+            where[0] if state is State.EXISTS else releases.versions[0],
+            releases.versions[-1] if state is State.EXISTS else where[0],
+            None,
+            by_symbol[symbol],
+        )
+        finding.where = where
+        result.findings.append(finding)
 
 
 def _unhandled(findings: list[Finding], ignore: set[str]) -> list[Finding]:

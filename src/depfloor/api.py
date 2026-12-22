@@ -33,6 +33,10 @@ SOURCE = (".py", ".pyi")
 COMPILED = (".so", ".pyd", ".pyx", ".dylib")
 
 Path = tuple[str, ...]
+# In `attrs`: an instance of the class so far, and what `with` makes of it.
+CALL = "()"
+ENTER = "with"
+AENTER = "async with"
 
 
 class State(enum.Enum):
@@ -43,7 +47,10 @@ class State(enum.Enum):
 
 @dataclass(frozen=True)
 class Symbol:
-    """``attrs`` looked up on ``module``, optionally called with ``keyword``."""
+    """``attrs`` looked up on ``module``, optionally called with ``keyword``.
+
+    ``lib.Client().get`` has the attrs ``("Client", CALL, "get")``.
+    """
 
     module: Path
     attrs: Path = ()
@@ -51,10 +58,10 @@ class Symbol:
 
     @property
     def path(self) -> Path:
-        return self.module + self.attrs
+        return self.module + tuple(a for a in self.attrs if a not in (ENTER, AENTER))
 
     def __str__(self) -> str:
-        path = ".".join(self.path)
+        path = ".".join(self.path).replace(".()", "()")
         return f"{path}({self.keyword}=)" if self.keyword else path
 
 
@@ -124,8 +131,13 @@ class FunctionRef:
     node: ast.FunctionDef | ast.AsyncFunctionDef
 
 
+@dataclass
+class InstanceRef:
+    of: ClassRef
+
+
 # ``object`` stands for a member that every class inherits from it.
-Resolved = Module | ClassRef | FunctionRef | type | None
+Resolved = Module | ClassRef | InstanceRef | FunctionRef | type | None
 
 
 class ArchiveError(Exception):
@@ -148,6 +160,7 @@ class Package:
         self._opaque: set[Path] = set()
         self._modules: dict[Path, Module] = {}
         self._steps = 0
+        self._own: dict[int, set[str] | None] = {}  # see _assigned
         real = set()
         # .py before .pyi, so that real definitions are seen first.
         for path in sorted(files, key=lambda p: (p.endswith(".pyi"), p)):
@@ -287,6 +300,13 @@ class Package:
                 if attr.startswith("__"):  # __file__, __path__ and friends
                     return State.UNKNOWN, None
                 state, current = self._lookup(current, attr, set())
+            elif isinstance(current, InstanceRef):
+                state, current = self._instance_member(current, attr)
+            elif isinstance(current, ClassRef) and attr == CALL:
+                custom = self._class_member(current, "__new__")[1] is not object
+                state, current = State.EXISTS, None if custom else InstanceRef(current)
+            elif attr in (CALL, ENTER, AENTER):
+                return State.UNKNOWN, None
             elif isinstance(current, ClassRef):
                 state, current = self._class_member(current, attr)
             else:
@@ -326,6 +346,7 @@ class Package:
         dataclass, plain = self._decorators(ref)
         unknown = bool(
             not plain
+            or name in body.type_only
             or (dataclass is not None and name.startswith("__"))
             or ref.node.keywords
             or ref.module.dynamic
@@ -352,6 +373,61 @@ class Package:
         if hasattr(object, name) or hasattr(type, name):
             return State.EXISTS, object
         return State.MISSING, None
+
+    def _instance_member(self, ref: InstanceRef, name: str) -> tuple[State, Resolved]:
+        if name in (ENTER, AENTER):
+            method = "__enter__" if name == ENTER else "__aenter__"
+            enter = self._class_member(ref.of, method)[1]
+            same = isinstance(enter, FunctionRef) and _returns_self(enter.node)
+            return State.EXISTS, ref if same else None
+        if name == CALL:
+            return State.EXISTS, None
+        state, resolved = self._class_member(ref.of, name)
+        own = self._instance_state(ref.of, name)
+        if state is State.EXISTS:
+            # An instance may hide what its class has.
+            return state, resolved if own is State.MISSING else None
+        if own is State.EXISTS or state is State.UNKNOWN:
+            return own if own is State.EXISTS else state, None
+        mangled = name.startswith("_") and "__" in name  # self.__x is _Client__x elsewhere
+        if own is State.UNKNOWN or mangled or self._is_set_somewhere(name):
+            return State.UNKNOWN, None
+        dynamic = self._class_member(ref.of, "__getattr__")[0]
+        custom = self._class_member(ref.of, "__getattribute__")[1]
+        if dynamic is not State.MISSING or custom is not object:
+            return State.UNKNOWN, None
+        return State.MISSING, None
+
+    def _instance_state(self, ref: ClassRef, name: str) -> State:
+        """Whether methods of the class or its bases assign the attribute."""
+        self._spend()
+        key = id(ref.node)
+        if key not in self._own:
+            self._own[key] = _assigned(ref.node)
+        own = self._own[key]
+        if own is not None and name in own:
+            return State.EXISTS
+        states = [
+            self._instance_state(base, name)
+            for base in self._bases(ref)
+            if isinstance(base, ClassRef)
+        ]
+        if State.EXISTS in states:
+            return State.EXISTS
+        return State.UNKNOWN if own is None or State.UNKNOWN in states else State.MISSING
+
+    def _is_set_somewhere(self, name: str) -> bool:
+        """Whether any code may set the attribute on an object that it was given."""
+        word = name.encode()
+        pattern = re.compile(
+            rb"(?<!\bself)(?<!\bcls)\.%b\s*(?:=(?!=)|:[^=\n]*=|,)|setattr\([^()]*[\"']%b[\"']"
+            % (re.escape(word), re.escape(word))
+        )
+        return any(
+            word in source and pattern.search(source)
+            for sources in self._sources.values()
+            for source in sources
+        )
 
     def _accepts(self, resolved: Resolved, keyword: str) -> State:
         if isinstance(resolved, ClassRef):
@@ -419,6 +495,35 @@ class Package:
 
 
 # -- reading source --------------------------------------------------------
+
+
+def _returns_self(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    returned = [n.value for n in ast.walk(function) if isinstance(n, ast.Return)]
+    plain = not function.decorator_list and bool(function.args.args)
+    return (
+        plain
+        and bool(returned)
+        and all(isinstance(v, ast.Name) and v.id == function.args.args[0].arg for v in returned)
+    )
+
+
+def _assigned(node: ast.ClassDef) -> set[str] | None:
+    """The attributes that methods assign on ``self``, or None if some have unclear names."""
+    found = set()
+    for child in ast.walk(node):
+        if isinstance(child, ast.Attribute):
+            if child.attr in ("__dict__", "__setattr__", "__setstate__"):
+                return None
+            if isinstance(child.ctx, ast.Store):
+                found.add(child.attr)
+        elif (
+            isinstance(child, ast.Name)
+            and child.id in ("setattr", "vars")
+            or isinstance(child, ast.FunctionDef)
+            and child.name in ("__setattr__", "__setstate__")
+        ):
+            return None
+    return found
 
 
 def dotted(node: ast.expr) -> Path | None:

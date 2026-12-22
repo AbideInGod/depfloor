@@ -6,7 +6,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 from ..api import ArchiveError
-from ..check import Result, compare
+from ..check import Loaded, Result, compare
 from ..index import PackageIndexError, TooLargeError
 from ..usage import Usage
 from .package import JsPackage, JsSymbol, package_name
@@ -16,10 +16,11 @@ from .semver import SemVer
 from .usage import find_usages
 
 
-class NpmReleases:
+class NpmReleases(Loaded[SemVer, JsPackage]):
     """The versions of one dependency that its declared ranges allow."""
 
     def __init__(self, dependency: JsDependency, registry: Registry) -> None:
+        super().__init__()
         self.name = dependency.name
         self.declared = dependency.declared
         self.registry = registry
@@ -27,15 +28,14 @@ class NpmReleases:
         allowed = sorted({v for r in dependency.ranges for v in r.filter(self.tarballs)})
         # npm installs the release tagged "latest", if the range allows it.
         self.versions = [v for v in allowed if latest not in allowed or v <= latest]
-        self._packages: dict[SemVer, JsPackage] = {}
 
-    def package(self, version: SemVer) -> JsPackage:
-        if version not in self._packages:
-            self._packages[version] = self.registry.package(self.tarballs[version])
-        return self._packages[version]
+    def load(self, version: SemVer) -> JsPackage:
+        return self.registry.package(self.tarballs[version])
 
 
-def check(project: JsProject, registry: Registry, locate: bool = True) -> Result:
+def check(
+    project: JsProject, registry: Registry, locate: bool = True, between: bool = False
+) -> Result:
     result = Result(skipped=list(project.skipped))
     declared = {d.name: d for d in project.dependencies if d.name not in project.ignore}
     by_symbol: dict[JsSymbol, list[Usage]] = defaultdict(list)
@@ -74,5 +74,5 @@ def check(project: JsProject, registry: Registry, locate: bool = True) -> Result
     with ThreadPoolExecutor(max_workers=8) as pool:
         loaded = list(pool.map(load, declared.values()))
     ready = result.sort(zip(declared, loaded, strict=True))
-    compare(by_symbol, ready, result, project.ignore, locate)
+    compare(by_symbol, ready, result, project.ignore, locate, between)
     return result
