@@ -24,7 +24,10 @@ function stop(child) {
 const DELAY = 1500; // milliseconds after a save
 const MAX_OUTPUT = 64 * 1024 * 1024;
 const INSTALL = "https://docs.astral.sh/uv/getting-started/installation/";
-const LANGUAGES = ["auto", "python", "javascript", "php", "rust", "go", "java", "csharp", "ruby", "dart"];
+const LANGUAGES = [
+  ...["auto", "python", "javascript", "php", "rust", "go", "java", "csharp", "ruby", "dart"],
+  ...["swift", "cpp", "scala", "clojure", "elixir", "erlang", "r", "julia", "lua", "shell"],
+];
 
 let output;
 let diagnostics;

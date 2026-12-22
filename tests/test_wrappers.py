@@ -206,6 +206,25 @@ def test_ignoring_a_line_never_breaks_it() -> None:
     ]
 
 
+@needs_node
+def test_the_extension_knows_the_languages_read_as_text(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "CMakeLists.txt").write_text("project(a)")
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "CMakeLists.txt").write_text("find_package(fmt 8.0)")
+    script = (
+        "const t = require(process.argv[1]); const [a, b] = process.argv.slice(2);"
+        "const names = ['a.swift', 'a.cpp', 'a.ex', 'a.lua', 'a.clj', 'a.erl', 'a.R'];"
+        "const comments = names.map((f) => t.ignoreComment(f, 'a'));"
+        "const open = names.map((f) => t.ignoreComment(f, 'a = \\x22b'));"
+        "console.log(JSON.stringify([t.hasProject(a), t.hasProject(b), comments, open]))"
+    )
+    done = node("-e", script, EXTENSION / "depfloor.js", str(tmp_path / "a"), str(tmp_path / "b"))
+    marks = ["//", "//", "#", "--", ";", "%", "#"]
+    expected = [False, True, [f"  {m} depfloor: ignore" for m in marks], [None] * 7]
+    assert json.loads(done.stdout) == expected
+
+
 @needs_both
 def test_extension_checks_once_after_saves(tmp_path: Path) -> None:
     (tmp_path / "cat.lol").write_text(CAT)

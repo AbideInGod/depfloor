@@ -3,8 +3,8 @@ class Depfloor < Formula
 
   desc "Find the APIs you use that your declared dependency versions lack"
   homepage "https://github.com/AbideInGod/depfloor"
-  url "https://files.pythonhosted.org/packages/65/71/fd213eb2c21dfa27ba0b05d95c34aec87520c8704cc2ff7687cc66f783d8/depfloor-0.9.0.tar.gz"
-  sha256 "260ab50075cf4720f1c471cd34771914cca9b15ed2deaaf02b5ca5d559b298e2"
+  url "https://files.pythonhosted.org/packages/37/79/1cbac62665498caaa5acc46b3dd13d0163799317beed763dae19cd8c2ec8/depfloor-0.10.0.tar.gz"
+  sha256 "4abf93167677899e918503b5f877d99525cac46c35e37b58d7cbfcf96c1cd527"
   license "MIT"
 
   depends_on "python@3.15"

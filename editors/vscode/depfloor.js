@@ -5,17 +5,28 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const TOOL_VERSION = "0.9.0";
+const TOOL_VERSION = "0.10.0";
 const WINDOWS = process.platform === "win32";
 
 const MANIFESTS = [
   ...["pyproject.toml", "setup.py", "setup.cfg", "package.json", "composer.json", "Cargo.toml"],
   ...["go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "pubspec.yaml"],
+  ...["Package.swift", "build.sbt", "deps.edn", "project.clj", "mix.exs", "rebar.config"],
+  ...["Project.toml", "JuliaProject.toml", "conanfile.txt", "conanfile.py", "vcpkg.json"],
 ];
-const PROJECT_FILE = /\.(csproj|gemspec|slnx?|lols?|ws)$/i;
+// Many projects have these files, but only what is said in them makes them projects for depfloor.
+const SOMETIMES = {
+  "CMakeLists.txt": /\bfind_package\s*\(\s*\w[\w-]*\s+\d|\bGIT_TAG\s/i,
+  DESCRIPTION: /^Package:/m,
+};
+const PROJECT_FILE = /\.(csproj|gemspec|slnx?|rockspec|lols?|ws)$/i;
 const RELEVANT =
-  /\.(pyi?|[cm]?[jt]sx?|php|rs|go|java|kt|rb|gemspec|dart|cs|csproj|props|slnx?|gradle|gradle\.kts|versions\.toml|lols?|ws)$/i;
-const ALSO_RELEVANT = new Set([...MANIFESTS, "gradle.properties"]);
+  /\.(pyi?|[cm]?[jt]sx?|php|rs|go|java|kt|rb|gemspec|dart|cs|csproj|props|slnx?|gradle|gradle\.kts|versions\.toml|lols?|ws|swift|sbt|scala|clj[cs]?|exs?|erl|hrl|jl|r|lua|rockspec|c|cc|cpp|cxx|h|hh|hpp|hxx|mm?|cmake|sh|bash)$/i;
+const ALSO_RELEVANT = new Set([
+  ...MANIFESTS,
+  ...Object.keys(SOMETIMES),
+  ...["gradle.properties", "NAMESPACE", "depfloor.toml"],
+]);
 const NOT_OURS = new Set(["node_modules", ".venv", "venv", ".git", "__pycache__"]);
 
 function isFile(file) {
@@ -26,9 +37,21 @@ function isFile(file) {
   }
 }
 
+function says(file, pattern) {
+  try {
+    const { size } = fs.statSync(file);
+    return size < 5_000_000 && pattern.test(fs.readFileSync(file, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 function hasProject(target) {
   if (isFile(target)) return PROJECT_FILE.test(target);
   if (MANIFESTS.some((name) => isFile(path.join(target, name)))) return true;
+  if (Object.entries(SOMETIMES).some(([name, said]) => says(path.join(target, name), said))) {
+    return true;
+  }
   try {
     return fs.readdirSync(target).some((name) => PROJECT_FILE.test(name));
   } catch {
@@ -165,14 +188,24 @@ function warnings(report) {
   return [...old, ...unlisted].filter((w) => Array.isArray(w.usages));
 }
 
+const COMMENTS = [
+  [/\.(swift|scala|c|cc|cpp|cxx|h|hh|hpp|hxx)$/i, "//"],
+  [/\.(exs?|jl|r)$/i, "#"],
+  [/\.lua$/i, "--"],
+  [/\.clj[cs]?$/i, ";"],
+  [/\.[eh]rl$/i, "%"],
+];
+
 /** The comment that makes depfloor ignore a line, or undefined if it may break the code. */
 function ignoreComment(file, line) {
   // The line may go on, or end inside of a text or another comment.
   if (/\\\s*$|"""|\'\'\'|`|<<|\/\*/.test(line)) return undefined;
   if (/\.(pyi?|rb)$/i.test(file)) return "  # depfloor: ignore";
-  return /\.([cm]?[jt]s|php|rs|go|java|kt|dart|cs)$/i.test(file)
-    ? " // depfloor: ignore"
-    : undefined;
+  if (/\.([cm]?[jt]s|php|rs|go|java|kt|dart|cs)$/i.test(file)) return " // depfloor: ignore";
+  const found = COMMENTS.find(([ending]) => ending.test(file));
+  // In these, a text can go on in the next line.
+  const isOpen = line.split('"').length % 2 === 0 || /\[=*\[/.test(line);
+  return found && !isOpen ? `  ${found[1]} depfloor: ignore` : undefined;
 }
 
 /** The report, or undefined if the output is something else. */
