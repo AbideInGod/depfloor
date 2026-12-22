@@ -12,7 +12,7 @@ allows and compares them with what the code uses. It runs none of that code.
 ## Check
 
 ```bash
-uvx depfloor --format json
+uvx depfloor@latest --format json
 ```
 
 Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py`, `package.json`,
@@ -29,8 +29,8 @@ It needs [uv](https://docs.astral.sh/uv/). In a monorepo, add `--all`. If you ha
 ## Before an upgrade, or when you are not sure about an API
 
 ```bash
-uvx depfloor upgrade pydantic react@19 --format json   # what the project uses that is gone
-uvx depfloor when httpx "httpx.get(proxy)"             # which release added or removed it
+uvx depfloor@latest upgrade pydantic react@19 --format json   # what the project uses that is gone
+uvx depfloor@latest when httpx "httpx.get(proxy)"             # which release added or removed it
 ```
 
 `upgrade` starts from the version in the lock file. For `when`, exit code 1 means that no
@@ -39,7 +39,7 @@ release looked at has the name, and 2 that depfloor cannot tell.
 ## Act on a finding
 
 - `kind: "too-new"`: the oldest allowed release lacks the symbol. Either raise the lower
-  bound, with `uvx depfloor --fix`, or keep the bound and guard the use with a fallback.
+  bound, with `uvx depfloor@latest --fix`, or keep the bound and guard the use with a fallback.
   A higher bound can be a breaking change for the users of a library, so ask if you
   cannot tell which one the project prefers.
 - `reason` is set if the function is there, but does not accept the call.

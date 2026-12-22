@@ -20,10 +20,12 @@ inputs:
   fix:
     description: >-
       Open a pull request that raises the lower bounds that are too low, if this is true.
-      Needs the permissions "contents" and "pull-requests" to write
+      Needs the permissions "contents" and "pull-requests" to write. Ignores the baseline
     default: "false"
   token:
-    description: What opens the pull request
+    description: >-
+      What opens the pull request. GitHub does not run other workflows for one that the
+      default opens; for that, give a token of your own to this and to actions/checkout
     default: ${{ github.token }}
 
 runs:

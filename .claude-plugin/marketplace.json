@@ -1,5 +1,6 @@
 {
   "name": "depfloor",
+  "description": "depfloor, which knows what the releases of your dependencies have",
   "owner": {
     "name": "AbideInGod",
     "url": "https://github.com/AbideInGod"

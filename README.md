@@ -32,7 +32,7 @@
 <pre><code class="language-bash">uvx depfloor --fix
 </code></pre>
 <p>About to upgrade something? See what in your code would break, before you do it.</p>
-<pre><code class="language-bash">uvx depfloor upgrade pydantic
+<pre><code class="language-bash">uvx depfloor@latest upgrade pydantic
 </code></pre>
 <p>Just want to see it work? Try it on an example with a mistake in it:</p>
 <pre><code class="language-bash">git clone --depth 1 https://github.com/AbideInGod/depfloor
@@ -70,7 +70,7 @@ Raise these lower bounds, or guard the newer API:
 </details>
 <a name="upgrade"></a><h2>Before an upgrade</h2>
 <p><code>depfloor upgrade</code> compares the versions in your lock file with the newest releases and lists what your code uses that is gone. Without a lock file, it takes the newest versions that your ranges allow.</p>
-<pre><code class="language-text">$ uvx depfloor upgrade httpx
+<pre><code class="language-text">$ uvx depfloor@latest upgrade httpx
 httpx.get(proxies=) no longer exists in httpx 0.29.0; you use 0.24.0; removed in 0.28.0
     src/app/__init__.py:3:24
 
@@ -78,7 +78,7 @@ httpx 0.24.0 -&gt; 0.29.0: 1 problem
 </code></pre>
 <p>Name several packages, or none to check them all. <code>react@19</code> means the newest 19.x. It reads <code>uv.lock</code>, <code>poetry.lock</code>, <code>pdm.lock</code>, <code>package-lock.json</code>, <code>composer.lock</code> and <code>Cargo.lock</code>. Go modules only get upgrades with the same import path. It does not find changed behavior, so still run your tests.</p>
 <p><code>depfloor when</code> tells you in which release something was added or removed, for Python, npm, Rust and PHP packages:</p>
-<pre><code class="language-text">$ uvx depfloor when httpx "httpx.get(proxy)"
+<pre><code class="language-text">$ uvx depfloor@latest when httpx "httpx.get(proxy)"
 httpx.get(proxy=) was added in 0.26.0 (0.25.2 does not have it); httpx 0.29.0 has it [PyPI]
 </code></pre>
 <a name="why"></a><h2>Why not just…</h2>
@@ -191,12 +191,12 @@ BUKKIT does not exist in LOLCODE 1.2, which `HAI 1.2` allows; added in 1.3
 /plugin install depfloor@depfloor
 </code></pre>
 <p>Other tools that support MCP can start the same server. It can read projects, but not change them.</p>
-<pre><code class="language-json">{"mcpServers": {"depfloor": {"command": "uvx", "args": ["depfloor", "mcp"]}}}
+<pre><code class="language-json">{"mcpServers": {"depfloor": {"command": "uvx", "args": ["depfloor@latest", "mcp"]}}}
 </code></pre>
 <p>Without MCP, add this to <code>AGENTS.md</code>:</p>
-<pre><code class="language-markdown">After changing imports or dependencies, run `uvx depfloor --format json`.
+<pre><code class="language-markdown">After changing imports or dependencies, run `uvx depfloor@latest --format json`.
 Exit code 1 means that a declared version range allows releases without an API we use:
-guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not a pass.
+guard the use, or raise the bound with `uvx depfloor@latest --fix`. Exit code 2 is not a pass.
 </code></pre>
 <a name="configuration"></a><h2>Configuration</h2>
 <details>

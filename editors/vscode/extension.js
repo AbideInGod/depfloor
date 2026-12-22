@@ -5,6 +5,21 @@ const path = require("path");
 const vscode = require("vscode");
 const tool = require("./depfloor");
 
+const stopped = new WeakSet();
+
+/** On Windows, ending uvx alone would leave the Python that it started. */
+function stop(child) {
+  if (!child) return;
+  stopped.add(child);
+  if (process.platform !== "win32" || !child.pid) {
+    child.kill();
+    return;
+  }
+  const file = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+  const options = { stdio: "ignore", windowsHide: true };
+  spawn(file, ["/pid", String(child.pid), "/T", "/F"], options).on("error", () => child.kill());
+}
+
 const DELAY = 1500; // milliseconds after a save
 const MAX_OUTPUT = 64 * 1024 * 1024;
 const INSTALL = "https://docs.astral.sh/uv/getting-started/installation/";
@@ -61,7 +76,7 @@ class Folder {
   start() {
     clearTimeout(this.timer);
     if (this.closed) return Promise.resolve();
-    if (this.child && !this.fixing && this.waiting.has(this.current)) this.child.kill();
+    if (this.child && !this.fixing && this.waiting.has(this.current)) stop(this.child);
     this.working ??= this.work().finally(() => {
       this.working = undefined;
       showStatus();
@@ -113,14 +128,14 @@ class Folder {
   cancel() {
     clearTimeout(this.timer);
     this.waiting.clear();
-    if (this.child && !this.fixing) this.child.kill();
+    if (this.child && !this.fixing) stop(this.child);
   }
 
   close() {
     this.closed = true;
     clearTimeout(this.timer);
     this.waiting.clear();
-    this.child?.kill();
+    stop(this.child);
     for (const project of [...this.shown.keys()]) this.show(project, undefined);
   }
 
@@ -188,15 +203,15 @@ class Folder {
           if (size <= MAX_OUTPUT) parts[name].push(data);
           else if (!error) {
             error = "The output is too large.";
-            child.kill();
+            stop(child);
           }
         });
       }
       const end = (code) => {
         if (this.child === child) this.child = undefined;
         const text = (name) => Buffer.concat(parts[name]).toString("utf8");
-        const stopped = child.killed && !error;
-        resolve({ code, error, stopped, stdout: text("stdout"), stderr: text("stderr") });
+        const wasStopped = stopped.has(child) && !error;
+        resolve({ code, error, stopped: wasStopped, stdout: text("stdout"), stderr: text("stderr") });
       };
       child.on("error", (exc) => {
         error ??= `Cannot run ${file}: ${exc.message}`;
