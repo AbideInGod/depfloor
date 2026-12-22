@@ -169,7 +169,7 @@ def test_a_failed_write_changes_nothing(python, monkeypatch, capsys):
     assert sorted(p.name for p in python.iterdir()) == ["app.py", "pyproject.toml"]
 
 
-def test_files_outside_the_project_stay(python, tmp_path_factory):
+def test_files_outside_the_project_stay(python, tmp_path_factory, capsys):
     outside = tmp_path_factory.mktemp("outside") / "pyproject.toml"
     body = PROJECT + 'dependencies = ["lib>=1.0"]'
     outside.write_text(body, encoding="utf-8")
@@ -177,5 +177,6 @@ def test_files_outside_the_project_stay(python, tmp_path_factory):
         (python / "pyproject.toml").symlink_to(outside)
     except OSError:
         pytest.skip("links are not allowed here")
-    assert cli.main([str(python), "--fix"]) == 1
+    assert cli.main([str(python), "--fix"]) == 2
+    assert "outside of the project" in capsys.readouterr().err
     assert outside.read_text(encoding="utf-8") == body

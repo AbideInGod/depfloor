@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import zipfile
 from pathlib import Path
 
@@ -70,3 +71,13 @@ def run(tmp_path: Path):
 
 def symbols(result: Result) -> list[str]:
     return [str(f.symbol) for f in result.findings]
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """Show on GitHub what failed, as only people who signed in can read the logs there."""
+    if report.failed and os.environ.get("GITHUB_ACTIONS") == "true":
+        text = report.longreprtext[-1500:]
+        for character, code in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+            text = text.replace(character, code)
+        name = report.nodeid.split("[")[0].replace("::", " ")
+        print(f"\n::error title={name}::{text}", flush=True)
