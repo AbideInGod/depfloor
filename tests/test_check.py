@@ -550,3 +550,56 @@ def test_locating_downloads_only_so_much(monkeypatch):
     _locate(Releases(), finding)
     assert len(loaded) <= MAX_LOCATE
     assert finding.boundary is None and finding.floor is None
+
+
+HTTPX = """
+from ._client import *
+__all__ = ["Client"]
+names = locals()
+for name in __all__:
+    setattr(names[name], "__module__", "lib")
+"""
+
+
+@pytest.mark.parametrize(
+    ("package", "found"),
+    [
+        (HTTPX, ["lib.Client(new=)"]),
+        (HTTPX + "names['Client'] = other\n", []),
+        (HTTPX + "names.update(other)\n", []),
+        (HTTPX.replace('"__module__"', '"__init__"'), []),
+        (HTTPX + "from .other import *\n", ["lib.Client(new=)"]),
+        (HTTPX + "from elsewhere import *\n", []),
+    ],
+)
+def test_star_imports_listed_in_all(run, package: str, found: list[str]) -> None:
+    def files(parameters: str) -> dict[str, str]:
+        return {
+            "lib/__init__.py": package,
+            "lib/_client.py": f"class Client:\n    def __init__(self{parameters}): pass\n",
+            "lib/other.py": "def f(): pass\n",
+        }
+
+    versions = {"1.0": files(""), "2.0": files(", new=None")}
+    assert symbols(run("import lib\nlib.Client(new=1)\n", {"lib": versions})) == found
+
+
+@pytest.mark.parametrize(
+    ("exports", "found"),
+    [
+        ('__all__ = ["f"]', ["lib.g"]),
+        ('__all__ = ("f",)', ["lib.g"]),
+        ("", []),
+        ('__all__ = ["f"]\n__all__ += other', []),
+        ('__all__ = ["f"]\n__all__.append("g")', []),
+        ('if x:\n    __all__ = ["f"]', []),
+        ('__all__ = ["f", *other]', []),
+    ],
+)
+def test_star_imports_only_bring_what_all_lists(run, exports: str, found: list[str]) -> None:
+    def files(text: str) -> dict[str, str]:
+        module = f"def f(): pass\ndef g(): pass\n{text}\n"
+        return {"lib/__init__.py": "from .a import *\n", "lib/a.py": module}
+
+    versions = {"1.0": files(exports), "2.0": files('__all__ = ["f", "g"]')}
+    assert symbols(run("import lib\nlib.f()\nlib.g()\n", {"lib": versions})) == found

@@ -112,6 +112,7 @@ class Module:
     name: Path
     bindings: dict[str, list[Binding]] = field(default_factory=dict)
     stars: list[Path] = field(default_factory=list)
+    exports: set[str] | None = None  # the names in __all__, if nothing can change it
     type_only: set[str] = field(default_factory=set)  # bound under `if TYPE_CHECKING:`
     dynamic: bool = False
     compiled: bytes | None = None
@@ -253,20 +254,23 @@ class Package:
             if not self.has_module(star):
                 unclear_star = True
                 continue
-            state, resolved = self._lookup(self.module(star), name, seen)
+            source = self.module(star)
+            if source.exports is not None and name not in source.exports:
+                continue
+            state, resolved = self._lookup(source, name, seen)
             if state is State.EXISTS:
                 starred.append(resolved)
             unclear_star |= state is State.UNKNOWN
         submodule = (*module.name, name)
-        if name in module.bindings:
+        if name in module.bindings and (module.bindings[name] or not starred):
             resolved = self._follow(module, name)
             # Do not guess whether the name, a star import or a submodule wins.
             if starred or unclear_star or self.has_module(submodule):
                 resolved = resolved if isinstance(resolved, Module) else None
             return State.EXISTS, resolved
         if starred:
-            certain = len(starred) == 1 and not unclear_star and not self.has_module(submodule)
-            return State.EXISTS, starred[0] if certain else None
+            unsure = unclear_star or module.dynamic or self.has_module(submodule)
+            return State.EXISTS, starred[0] if len(starred) == 1 and not unsure else None
         if self.has_module(submodule):
             return State.EXISTS, self.module(submodule)
         if module.compiled is not None:
@@ -724,6 +728,12 @@ def _collect_dynamic(tree: ast.Module, module: Module) -> None:
         else:
             for name in names:
                 module.bind(name, None)
+    mentions = sum(isinstance(n, ast.Name) and n.id == "__all__" for n in ast.walk(tree))
+    for stmt in tree.body:
+        match stmt:
+            case ast.Assign(targets=[ast.Name(id="__all__")], value=ast.List() | ast.Tuple()):
+                if mentions == 1 and len(module.bindings["__all__"]) == 1:
+                    module.exports = _strings(stmt.value)
     harmless = _read_only_namespaces(tree)
     stack: list[tuple[ast.AST, bool]] = [(tree, False)]
     while stack:
@@ -745,7 +755,7 @@ def _collect_dynamic(tree: ast.Module, module: Module) -> None:
             )
             if function == "exec" or (namespace and node not in harmless):
                 module.dynamic = True
-            elif function == "setattr":
+            elif function == "setattr" and not _only_describes(node):
                 module.patches_classes = True
                 module.dynamic |= not in_function
         in_function |= isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
@@ -765,7 +775,24 @@ def _read_only_namespaces(tree: ast.Module) -> set[ast.AST]:
                 defined = functions.get(name, [])
                 if len(defined) == 1 and _only_reads_argument(defined[0]):
                     harmless.add(argument)
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Call() as call):
+                # `names = locals()`, and then only `names["x"]`.
+                uses = {n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name}
+                reads = {
+                    n.value
+                    for n in ast.walk(tree)
+                    if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load)
+                }
+                if uses - reads == {stmt.targets[0]}:
+                    harmless.add(call)
     return harmless
+
+
+def _only_describes(call: ast.Call) -> bool:
+    """Whether this is ``setattr(x, "__module__", ...)`` or similar."""
+    name = call.args[1] if len(call.args) == 3 else None
+    described = ("__module__", "__name__", "__qualname__", "__doc__")
+    return isinstance(name, ast.Constant) and name.value in described
 
 
 def _only_reads_argument(function: ast.FunctionDef) -> bool:
