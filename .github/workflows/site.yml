@@ -1,0 +1,71 @@
+# Builds the website in site/ and publishes it to https://abideingod.github.io/depfloor/.
+# To turn it on: Settings > Pages > Build and deployment > Source: GitHub Actions, then run
+# this workflow by hand once. Until then, it only builds the site, and does not fail.
+name: Site
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "src/**", "README.md", ".github/workflows/site.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      pages: ${{ steps.pages.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv build --wheel
+      - run: uv run --no-dev python site/build.py _site --wheel dist/*.whl
+      # GitHub answers 404 until Pages is turned on. Any other problem is an error.
+      - id: pages
+        name: Is Pages turned on?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=$(curl --silent --show-error --retry 3 --output pages.json --write-out '%{http_code}' \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pages")
+          if [ "$status" = 404 ]; then
+            echo "::notice::The site was built, but not published: GitHub Pages is not turned on."
+          elif [ "$status" != 200 ]; then
+            echo "::error::GitHub answered $status"
+            exit 1
+          elif [ "$(jq --raw-output .build_type pages.json)" != workflow ]; then
+            echo "::notice::The site was built, but not published: the source of Pages is not GitHub Actions."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.pages.outputs.enabled == 'true'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.pages == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

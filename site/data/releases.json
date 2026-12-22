@@ -1,0 +1,1507 @@
+{
+ "npm/commander": {
+  "ecosystem": "npm",
+  "package": "commander",
+  "oldest": "0.0.1",
+  "newest": "15.1.0",
+  "looked_at": 64,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "Help",
+    "first_with": "7.0.0",
+    "last_without": "6.2.1"
+   },
+   {
+    "name": "CommanderError",
+    "first_with": "4.0.0",
+    "last_without": "3.0.2"
+   },
+   {
+    "name": "InvalidArgumentError",
+    "first_with": "8.0.0",
+    "last_without": "7.2.0"
+   },
+   {
+    "name": "InvalidOptionArgumentError",
+    "first_with": "7.0.0",
+    "last_without": "6.2.1"
+   }
+  ]
+ },
+ "npm/date-fns": {
+  "ecosystem": "npm",
+  "package": "date-fns",
+  "oldest": "0.1.0",
+  "newest": "4.4.0",
+  "looked_at": 99,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "addBusinessDays",
+    "first_with": "2.0.0",
+    "last_without": "1.30.1"
+   },
+   {
+    "name": "intervalToDuration",
+    "first_with": "2.13.0",
+    "last_without": "2.12.0"
+   },
+   {
+    "name": "formatDuration",
+    "first_with": "2.14.0",
+    "last_without": "2.13.0"
+   },
+   {
+    "name": "formatDistanceStrict",
+    "first_with": "2.0.0",
+    "last_without": "1.30.1"
+   },
+   {
+    "name": "formatISO",
+    "first_with": "2.8.0",
+    "last_without": "2.7.0"
+   },
+   {
+    "name": "formatRFC3339",
+    "first_with": "2.8.0",
+    "last_without": "2.7.0"
+   },
+   {
+    "name": "clamp",
+    "first_with": "2.23.0",
+    "last_without": "2.22.1"
+   },
+   {
+    "name": "interval",
+    "first_with": "3.0.0",
+    "last_without": "2.30.0"
+   },
+   {
+    "name": "eachMinuteOfInterval",
+    "first_with": "2.20.0",
+    "last_without": "2.19.0"
+   },
+   {
+    "name": "eachQuarterOfInterval",
+    "first_with": "2.14.0",
+    "last_without": "2.13.0"
+   },
+   {
+    "name": "intlFormat",
+    "first_with": "2.18.0",
+    "last_without": "2.17.0"
+   },
+   {
+    "name": "intlFormatDistance",
+    "first_with": "2.29.0",
+    "last_without": "2.28.0"
+   },
+   {
+    "name": "isMatch",
+    "first_with": "2.15.0",
+    "last_without": "2.14.0"
+   },
+   {
+    "name": "nextFriday",
+    "first_with": "2.20.0",
+    "last_without": "2.19.0"
+   },
+   {
+    "name": "previousMonday",
+    "first_with": "2.24.0",
+    "last_without": "2.23.0"
+   },
+   {
+    "name": "roundToNearestHours",
+    "first_with": "3.4.0",
+    "last_without": "3.3.1"
+   },
+   {
+    "name": "transpose",
+    "first_with": "3.0.0",
+    "last_without": "2.30.0"
+   },
+   {
+    "name": "constructNow",
+    "first_with": "3.5.0",
+    "last_without": "3.4.0"
+   },
+   {
+    "name": "constructFrom",
+    "first_with": "3.0.0",
+    "last_without": "2.30.0"
+   },
+   {
+    "name": "add",
+    "first_with": "2.9.0",
+    "last_without": "2.8.1"
+   },
+   {
+    "name": "sub",
+    "first_with": "2.9.0",
+    "last_without": "2.8.1"
+   },
+   {
+    "name": "set",
+    "first_with": "2.2.1",
+    "last_without": "2.1.0"
+   },
+   {
+    "name": "lightFormat",
+    "first_with": "2.0.0",
+    "last_without": "1.30.1"
+   },
+   {
+    "name": "parseISO",
+    "first_with": "2.0.0",
+    "last_without": "1.30.1"
+   },
+   {
+    "name": "milliseconds",
+    "first_with": "2.17.0",
+    "last_without": "2.16.1"
+   }
+  ]
+ },
+ "npm/immer": {
+  "ecosystem": "npm",
+  "package": "immer",
+  "oldest": "0.0.1",
+  "newest": "11.2.26",
+  "looked_at": 68,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "produce",
+    "first_with": "1.4.0",
+    "last_without": "1.3.1"
+   },
+   {
+    "name": "enableMapSet",
+    "first_with": "6.0.0",
+    "last_without": "5.3.6"
+   },
+   {
+    "name": "enablePatches",
+    "first_with": "6.0.0",
+    "last_without": "5.3.6"
+   },
+   {
+    "name": "current",
+    "first_with": "7.0.0",
+    "last_without": "6.0.9"
+   },
+   {
+    "name": "original",
+    "first_with": "1.6.0",
+    "last_without": "1.5.0"
+   },
+   {
+    "name": "castDraft",
+    "first_with": "5.3.0",
+    "last_without": "5.2.1"
+   },
+   {
+    "name": "castImmutable",
+    "first_with": "5.3.0",
+    "last_without": "5.2.1"
+   },
+   {
+    "name": "Immer",
+    "first_with": "1.9.0",
+    "last_without": "1.8.2"
+   },
+   {
+    "name": "nothing",
+    "first_with": "1.7.0",
+    "last_without": "1.6.0"
+   },
+   {
+    "name": "immerable",
+    "first_with": "1.11.0",
+    "last_without": "1.10.5"
+   },
+   {
+    "name": "isDraft",
+    "first_with": "1.8.0",
+    "last_without": "1.7.4"
+   },
+   {
+    "name": "isDraftable",
+    "first_with": "1.12.0",
+    "last_without": "1.11.1"
+   },
+   {
+    "name": "applyPatches",
+    "first_with": "1.5.0",
+    "last_without": "1.4.0"
+   },
+   {
+    "name": "produceWithPatches",
+    "first_with": "3.2.0",
+    "last_without": "3.1.4"
+   },
+   {
+    "name": "setAutoFreeze",
+    "first_with": "0.1.0",
+    "last_without": "0.0.4"
+   },
+   {
+    "name": "setUseStrictShallowCopy",
+    "first_with": "10.0.0",
+    "last_without": "9.0.21"
+   },
+   {
+    "name": "setUseStrictIteration",
+    "first_with": "10.2.0",
+    "last_without": "10.1.3"
+   },
+   {
+    "name": "enableArrayMethods",
+    "first_with": "11.1.0",
+    "last_without": "11.0.1"
+   },
+   {
+    "name": "finishDraft",
+    "first_with": "2.0.0",
+    "last_without": "1.12.1"
+   },
+   {
+    "name": "createDraft",
+    "first_with": "2.0.0",
+    "last_without": "1.12.1"
+   }
+  ]
+ },
+ "npm/react": {
+  "ecosystem": "npm",
+  "package": "react",
+  "oldest": "0.0.1",
+  "newest": "19.3.1",
+  "looked_at": 59,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "useId",
+    "first_with": "18.0.0",
+    "last_without": "17.0.2"
+   },
+   {
+    "name": "useTransition",
+    "first_with": "18.0.0",
+    "last_without": "17.0.2"
+   },
+   {
+    "name": "useDeferredValue",
+    "first_with": "18.0.0",
+    "last_without": "17.0.2"
+   },
+   {
+    "name": "useSyncExternalStore",
+    "first_with": "18.0.0",
+    "last_without": "17.0.2"
+   },
+   {
+    "name": "useInsertionEffect",
+    "first_with": "18.0.0",
+    "last_without": "17.0.2"
+   },
+   {
+    "name": "startTransition",
+    "first_with": "18.0.0",
+    "last_without": "17.0.2"
+   },
+   {
+    "name": "useActionState",
+    "first_with": "19.0.0",
+    "last_without": "18.3.1"
+   },
+   {
+    "name": "useOptimistic",
+    "first_with": "19.0.0",
+    "last_without": "18.3.1"
+   },
+   {
+    "name": "cache",
+    "first_with": "19.0.0",
+    "last_without": "18.3.1"
+   },
+   {
+    "name": "memo",
+    "first_with": "16.6.0",
+    "last_without": "16.5.2"
+   },
+   {
+    "name": "useEffectEvent",
+    "first_with": "19.2.0",
+    "last_without": "19.1.10"
+   }
+  ]
+ },
+ "npm/rxjs": {
+  "ecosystem": "npm",
+  "package": "rxjs",
+  "oldest": "5.0.0",
+  "newest": "7.8.2",
+  "looked_at": 25,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "firstValueFrom",
+    "first_with": "7.0.0",
+    "last_without": "6.6.7"
+   },
+   {
+    "name": "lastValueFrom",
+    "first_with": "7.0.0",
+    "last_without": "6.6.7"
+   },
+   {
+    "name": "partition",
+    "first_with": "6.5.0",
+    "last_without": "6.4.0"
+   },
+   {
+    "name": "animationFrames",
+    "first_with": "7.0.0",
+    "last_without": "6.6.7"
+   },
+   {
+    "name": "config",
+    "first_with": "6.0.0",
+    "last_without": "5.5.12"
+   }
+  ]
+ },
+ "npm/svelte": {
+  "ecosystem": "npm",
+  "package": "svelte",
+  "oldest": "0.0.1",
+  "newest": "5.63.0",
+  "looked_at": 227,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "mount",
+    "first_with": "5.0.0",
+    "last_without": "4.2.20"
+   },
+   {
+    "name": "unmount",
+    "first_with": "5.0.0",
+    "last_without": "4.2.20"
+   },
+   {
+    "name": "hydrate",
+    "first_with": "5.0.0",
+    "last_without": "4.2.20"
+   },
+   {
+    "name": "untrack",
+    "first_with": "5.0.0",
+    "last_without": "4.2.20"
+   },
+   {
+    "name": "createRawSnippet",
+    "first_with": "5.0.0",
+    "last_without": "4.2.20"
+   },
+   {
+    "name": "flushSync",
+    "first_with": "5.0.0",
+    "last_without": "4.2.20"
+   },
+   {
+    "name": "hasContext",
+    "first_with": "3.30.1",
+    "last_without": "3.30.0"
+   },
+   {
+    "name": "getAllContexts",
+    "first_with": "3.39.0",
+    "last_without": "3.38.3"
+   },
+   {
+    "name": "settled",
+    "first_with": "5.36.0",
+    "last_without": "5.35.7"
+   },
+   {
+    "name": "getAbortSignal",
+    "first_with": "5.35.0",
+    "last_without": "5.34.9"
+   },
+   {
+    "name": "createContext",
+    "first_with": "5.40.0",
+    "last_without": "5.39.13"
+   },
+   {
+    "name": "fork",
+    "first_with": "5.42.0",
+    "last_without": "5.41.4"
+   },
+   {
+    "name": "hydratable",
+    "first_with": "5.44.0",
+    "last_without": "5.43.15"
+   }
+  ]
+ },
+ "npm/uuid": {
+  "ecosystem": "npm",
+  "package": "uuid",
+  "oldest": "0.0.1",
+  "newest": "14.0.3",
+  "looked_at": 22,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "v6",
+    "first_with": "10.0.0",
+    "last_without": "9.0.1"
+   },
+   {
+    "name": "v7",
+    "first_with": "10.0.0",
+    "last_without": "9.0.1"
+   },
+   {
+    "name": "v1ToV6",
+    "first_with": "10.0.0",
+    "last_without": "9.0.1"
+   },
+   {
+    "name": "v6ToV1",
+    "first_with": "10.0.0",
+    "last_without": "9.0.1"
+   },
+   {
+    "name": "MAX",
+    "first_with": "10.0.0",
+    "last_without": "9.0.1"
+   },
+   {
+    "name": "NIL",
+    "first_with": "8.3.0",
+    "last_without": "8.2.0"
+   },
+   {
+    "name": "validate",
+    "first_with": "8.3.0",
+    "last_without": "8.2.0"
+   },
+   {
+    "name": "version",
+    "first_with": "8.3.0",
+    "last_without": "8.2.0"
+   },
+   {
+    "name": "stringify",
+    "first_with": "8.3.0",
+    "last_without": "8.2.0"
+   }
+  ]
+ },
+ "npm/vue": {
+  "ecosystem": "npm",
+  "package": "vue",
+  "oldest": "0.0.0",
+  "newest": "3.5.48",
+  "looked_at": 38,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "defineModel",
+    "first_with": "3.3.0",
+    "last_without": "3.2.47"
+   },
+   {
+    "name": "useTemplateRef",
+    "first_with": "3.5.0",
+    "last_without": "3.4.38"
+   },
+   {
+    "name": "useId",
+    "first_with": "3.5.0",
+    "last_without": "3.4.38"
+   },
+   {
+    "name": "onWatcherCleanup",
+    "first_with": "3.5.0",
+    "last_without": "3.4.38"
+   },
+   {
+    "name": "hydrateOnVisible",
+    "first_with": "3.5.0",
+    "last_without": "3.4.38"
+   },
+   {
+    "name": "hydrateOnIdle",
+    "first_with": "3.5.0",
+    "last_without": "3.4.38"
+   },
+   {
+    "name": "toValue",
+    "first_with": "3.3.0",
+    "last_without": "3.2.47"
+   },
+   {
+    "name": "useModel",
+    "first_with": "3.3.0",
+    "last_without": "3.2.47"
+   },
+   {
+    "name": "hasInjectionContext",
+    "first_with": "3.3.0",
+    "last_without": "3.2.47"
+   },
+   {
+    "name": "defineCustomElement",
+    "first_with": "3.2.0",
+    "last_without": "3.1.5"
+   },
+   {
+    "name": "useHost",
+    "first_with": "3.5.0",
+    "last_without": "3.4.38"
+   },
+   {
+    "name": "useShadowRoot",
+    "first_with": "3.5.0",
+    "last_without": "3.4.38"
+   },
+   {
+    "name": "defineSlots",
+    "first_with": "3.3.0",
+    "last_without": "3.2.47"
+   },
+   {
+    "name": "defineOptions",
+    "first_with": "3.3.0",
+    "last_without": "3.2.47"
+   },
+   {
+    "name": "guardReactiveProps",
+    "first_with": "3.2.0",
+    "last_without": "3.1.5"
+   }
+  ]
+ },
+ "npm/zod": {
+  "ecosystem": "npm",
+  "package": "zod",
+  "oldest": "1.0.0",
+  "newest": "4.6.7",
+  "looked_at": 66,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "discriminatedUnion",
+    "first_with": "3.12.0",
+    "last_without": "3.11.6"
+   },
+   {
+    "name": "preprocess",
+    "first_with": "3.8.0",
+    "last_without": "3.7.3"
+   },
+   {
+    "name": "coerce",
+    "first_with": "3.20.0",
+    "last_without": "3.19.1"
+   },
+   {
+    "name": "nativeEnum",
+    "first_with": "1.11.0",
+    "last_without": "1.10.4"
+   },
+   {
+    "name": "NEVER",
+    "first_with": "3.19.0",
+    "last_without": "3.18.0"
+   },
+   {
+    "name": "map",
+    "first_with": "3.0.0",
+    "last_without": "1.11.17"
+   },
+   {
+    "name": "set",
+    "first_with": "3.0.0",
+    "last_without": "1.11.17"
+   },
+   {
+    "name": "bigint",
+    "first_with": "1.3.0",
+    "last_without": "1.2.6"
+   },
+   {
+    "name": "symbol",
+    "first_with": "3.20.0",
+    "last_without": "3.19.1"
+   },
+   {
+    "name": "ZodReadonly",
+    "first_with": "3.22.0",
+    "last_without": "3.21.4"
+   },
+   {
+    "name": "ZodCatch",
+    "first_with": "3.20.0",
+    "last_without": "3.19.1"
+   },
+   {
+    "name": "z",
+    "first_with": "3.0.0",
+    "last_without": "1.11.17"
+   },
+   {
+    "name": "ZodSymbol",
+    "first_with": "3.20.0",
+    "last_without": "3.19.1"
+   },
+   {
+    "name": "ZodDiscriminatedUnion",
+    "first_with": "3.12.0",
+    "last_without": "3.11.6"
+   },
+   {
+    "name": "strictObject",
+    "first_with": "3.0.0",
+    "last_without": "1.11.17"
+   },
+   {
+    "name": "looseObject",
+    "first_with": "4.0.0",
+    "last_without": "3.25.76"
+   },
+   {
+    "name": "prettifyError",
+    "first_with": "4.0.0",
+    "last_without": "3.25.76"
+   },
+   {
+    "name": "treeifyError",
+    "first_with": "4.0.0",
+    "last_without": "3.25.76"
+   },
+   {
+    "name": "templateLiteral",
+    "first_with": "4.0.0",
+    "last_without": "3.25.76"
+   },
+   {
+    "name": "stringbool",
+    "first_with": "4.0.0",
+    "last_without": "3.25.76"
+   },
+   {
+    "name": "file",
+    "first_with": "4.0.0",
+    "last_without": "3.25.76"
+   }
+  ]
+ },
+ "python/anyio": {
+  "ecosystem": "python",
+  "package": "anyio",
+  "oldest": "1.0.0",
+  "newest": "4.16.0",
+  "looked_at": 37,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "Path",
+    "first_with": "3.3.0",
+    "last_without": "3.2.1"
+   },
+   {
+    "name": "TemporaryDirectory",
+    "first_with": "4.9.0",
+    "last_without": "4.8.0"
+   },
+   {
+    "name": "NamedTemporaryFile",
+    "first_with": "4.9.0",
+    "last_without": "4.8.0"
+   },
+   {
+    "name": "SpooledTemporaryFile",
+    "first_with": "4.9.0",
+    "last_without": "4.8.0"
+   },
+   {
+    "name": "gettempdir",
+    "first_with": "4.9.0",
+    "last_without": "4.8.0"
+   },
+   {
+    "name": "to_thread",
+    "first_with": "3.0.0",
+    "last_without": "2.2.0"
+   },
+   {
+    "name": "to_process",
+    "first_with": "3.0.0",
+    "last_without": "2.2.0"
+   },
+   {
+    "name": "to_interpreter",
+    "first_with": "4.8.0",
+    "last_without": "4.7.0"
+   },
+   {
+    "name": "from_thread",
+    "first_with": "3.0.0",
+    "last_without": "2.2.0"
+   },
+   {
+    "name": "create_unix_datagram_socket",
+    "first_with": "4.0.0",
+    "last_without": "3.7.1"
+   },
+   {
+    "name": "create_connected_unix_datagram_socket",
+    "first_with": "4.0.0",
+    "last_without": "3.7.1"
+   },
+   {
+    "name": "wait_readable",
+    "first_with": "4.7.0",
+    "last_without": "4.6.2.post1"
+   },
+   {
+    "name": "wait_writable",
+    "first_with": "4.7.0",
+    "last_without": "4.6.2.post1"
+   },
+   {
+    "name": "notify_closing",
+    "first_with": "4.10.0",
+    "last_without": "4.9.0"
+   },
+   {
+    "name": "get_available_backends",
+    "first_with": "4.12.0",
+    "last_without": "4.11.0"
+   },
+   {
+    "name": "BrokenWorkerInterpreter",
+    "first_with": "4.10.0",
+    "last_without": "4.9.0"
+   },
+   {
+    "name": "as_connectable",
+    "first_with": "4.10.0",
+    "last_without": "4.9.0"
+   },
+   {
+    "name": "ConnectionFailed",
+    "first_with": "4.10.0",
+    "last_without": "4.9.0"
+   }
+  ]
+ },
+ "python/click": {
+  "ecosystem": "python",
+  "package": "click",
+  "oldest": "0.1",
+  "newest": "8.5.1",
+  "looked_at": 43,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "ParamType.to_info_dict",
+    "first_with": "8.0.0",
+    "last_without": "7.1.2"
+   },
+   {
+    "name": "Context.with_resource",
+    "first_with": "8.0.0",
+    "last_without": "7.1.2"
+   },
+   {
+    "name": "Context.set_parameter_source",
+    "first_with": "8.0.0",
+    "last_without": "7.1.2"
+   },
+   {
+    "name": "Context.get_parameter_source",
+    "first_with": "8.0.0",
+    "last_without": "7.1.2"
+   },
+   {
+    "name": "shell_completion",
+    "first_with": "8.0.0",
+    "last_without": "7.1.2"
+   },
+   {
+    "name": "Choice.normalize_choice",
+    "first_with": "8.2.0",
+    "last_without": "8.1.8"
+   },
+   {
+    "name": "HelpFormatter",
+    "first_with": "0.2",
+    "last_without": "0.1"
+   },
+   {
+    "name": "BadArgumentUsage",
+    "first_with": "6.0",
+    "last_without": "5.1"
+   },
+   {
+    "name": "CommandCollection",
+    "first_with": "0.2",
+    "last_without": "0.1"
+   },
+   {
+    "name": "FloatRange",
+    "first_with": "7.0",
+    "last_without": "6.7"
+   },
+   {
+    "name": "DateTime",
+    "first_with": "7.0",
+    "last_without": "6.7"
+   },
+   {
+    "name": "ParamType.shell_complete",
+    "first_with": "8.0.0",
+    "last_without": "7.1.2"
+   }
+  ]
+ },
+ "python/fastapi": {
+  "ecosystem": "python",
+  "package": "fastapi",
+  "oldest": "0.1.0",
+  "newest": "0.168.4",
+  "looked_at": 172,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "WebSocket",
+    "first_with": "0.51.0",
+    "last_without": "0.50.0"
+   },
+   {
+    "name": "WebSocketException",
+    "first_with": "0.87.0",
+    "last_without": "0.86.0"
+   },
+   {
+    "name": "BackgroundTasks",
+    "first_with": "0.10.0",
+    "last_without": "0.9.1"
+   },
+   {
+    "name": "UploadFile",
+    "first_with": "0.7.0",
+    "last_without": "0.6.4"
+   },
+   {
+    "name": "Response",
+    "first_with": "0.51.0",
+    "last_without": "0.50.0"
+   },
+   {
+    "name": "sse",
+    "first_with": "0.135.0",
+    "last_without": "0.134.0"
+   },
+   {
+    "name": "status",
+    "first_with": "0.51.0",
+    "last_without": "0.50.0"
+   }
+  ]
+ },
+ "python/httpx": {
+  "ecosystem": "python",
+  "package": "httpx",
+  "oldest": "0.6.7",
+  "newest": "0.29.0",
+  "looked_at": 35,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "HTTPTransport",
+    "first_with": "0.17.0",
+    "last_without": "0.16.1"
+   },
+   {
+    "name": "AsyncHTTPTransport",
+    "first_with": "0.17.0",
+    "last_without": "0.16.1"
+   },
+   {
+    "name": "BaseTransport",
+    "first_with": "0.18.0",
+    "last_without": "0.17.1"
+   },
+   {
+    "name": "MockTransport",
+    "first_with": "0.17.0",
+    "last_without": "0.16.1"
+   },
+   {
+    "name": "WSGITransport",
+    "first_with": "0.13.0",
+    "last_without": "0.12.1"
+   },
+   {
+    "name": "ASGITransport",
+    "first_with": "0.13.0",
+    "last_without": "0.12.1"
+   },
+   {
+    "name": "NetRCAuth",
+    "first_with": "0.24.0",
+    "last_without": "0.23.3"
+   },
+   {
+    "name": "BasicAuth",
+    "first_with": "0.8.0",
+    "last_without": "0.7.8"
+   },
+   {
+    "name": "Client(proxy=)",
+    "first_with": "0.26.0",
+    "last_without": "0.25.2"
+   },
+   {
+    "name": "Client(mounts=)",
+    "first_with": "0.17.0",
+    "last_without": "0.16.1"
+   },
+   {
+    "name": "Client(default_encoding=)",
+    "first_with": "0.23.0",
+    "last_without": "0.22.0"
+   },
+   {
+    "name": "AsyncClient(proxy=)",
+    "first_with": "0.26.0",
+    "last_without": "0.25.2"
+   },
+   {
+    "name": "Limits",
+    "first_with": "0.14.0",
+    "last_without": "0.13.3"
+   },
+   {
+    "name": "Proxy",
+    "first_with": "0.11.0",
+    "last_without": "0.10.1"
+   },
+   {
+    "name": "USE_CLIENT_DEFAULT",
+    "first_with": "0.18.2",
+    "last_without": "0.18.1"
+   },
+   {
+    "name": "FunctionAuth",
+    "first_with": "0.29.0",
+    "last_without": "0.28.1"
+   },
+   {
+    "name": "SyncByteStream",
+    "first_with": "0.18.0",
+    "last_without": "0.17.1"
+   },
+   {
+    "name": "create_ssl_context",
+    "first_with": "0.14.0",
+    "last_without": "0.13.3"
+   }
+  ]
+ },
+ "python/pydantic": {
+  "ecosystem": "python",
+  "package": "pydantic",
+  "oldest": "0.0.1",
+  "newest": "2.14.4",
+  "looked_at": 69,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "TypeAdapter",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "RootModel",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "ConfigDict",
+    "first_with": "1.10.0",
+    "last_without": "1.9.2"
+   },
+   {
+    "name": "computed_field",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "field_validator",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "model_validator",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "field_serializer",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "model_serializer",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "AliasChoices",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "AliasPath",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "SecretStr",
+    "first_with": "0.23",
+    "last_without": "0.22"
+   },
+   {
+    "name": "BeforeValidator",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "AfterValidator",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "WrapValidator",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "PlainSerializer",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   },
+   {
+    "name": "SerializeAsAny",
+    "first_with": "2.0",
+    "last_without": "1.10.27"
+   }
+  ]
+ },
+ "python/rich": {
+  "ecosystem": "python",
+  "package": "rich",
+  "oldest": "0.1.0",
+  "newest": "15.0.0",
+  "looked_at": 98,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "print_json",
+    "first_with": "10.8.0",
+    "last_without": "10.7.0"
+   },
+   {
+    "name": "get_console",
+    "first_with": "1.3.0",
+    "last_without": "1.2.3"
+   },
+   {
+    "name": "inspect",
+    "first_with": "6.1.0",
+    "last_without": "6.0.0"
+   },
+   {
+    "name": "reconfigure",
+    "first_with": "9.5.0",
+    "last_without": "9.4.0"
+   },
+   {
+    "name": "live",
+    "first_with": "9.4.0",
+    "last_without": "9.3.0"
+   },
+   {
+    "name": "tree",
+    "first_with": "9.7.0",
+    "last_without": "9.6.2"
+   },
+   {
+    "name": "status",
+    "first_with": "9.4.0",
+    "last_without": "9.3.0"
+   },
+   {
+    "name": "pretty.pprint",
+    "first_with": "9.1.0",
+    "last_without": "9.0.1"
+   },
+   {
+    "name": "console.Console.screen",
+    "first_with": "9.11.0",
+    "last_without": "9.10.0"
+   },
+   {
+    "name": "console.Console.input",
+    "first_with": "1.1.4",
+    "last_without": "1.1.3"
+   },
+   {
+    "name": "console.Group",
+    "first_with": "10.7.0",
+    "last_without": "10.6.0"
+   },
+   {
+    "name": "layout",
+    "first_with": "9.11.0",
+    "last_without": "9.10.0"
+   },
+   {
+    "name": "prompt",
+    "first_with": "3.4.0",
+    "last_without": "3.3.2"
+   },
+   {
+    "name": "json",
+    "first_with": "10.8.0",
+    "last_without": "10.7.0"
+   },
+   {
+    "name": "progress.track",
+    "first_with": "0.7.0",
+    "last_without": "0.6.0"
+   },
+   {
+    "name": "filesize",
+    "first_with": "0.7.0",
+    "last_without": "0.6.0"
+   },
+   {
+    "name": "spinner",
+    "first_with": "9.4.0",
+    "last_without": "9.3.0"
+   }
+  ]
+ },
+ "python/structlog": {
+  "ecosystem": "python",
+  "package": "structlog",
+  "oldest": "0.1.0",
+  "newest": "26.1.0",
+  "looked_at": 39,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "make_filtering_bound_logger",
+    "first_with": "20.2.0",
+    "last_without": "20.1.0"
+   },
+   {
+    "name": "contextvars",
+    "first_with": "20.1.0",
+    "last_without": "19.2.0"
+   },
+   {
+    "name": "dev",
+    "first_with": "16.0.0",
+    "last_without": "15.3.0"
+   },
+   {
+    "name": "testing",
+    "first_with": "20.1.0",
+    "last_without": "19.2.0"
+   },
+   {
+    "name": "typing",
+    "first_with": "22.2.0",
+    "last_without": "22.1.0"
+   },
+   {
+    "name": "types",
+    "first_with": "20.2.0",
+    "last_without": "20.1.0"
+   },
+   {
+    "name": "tracebacks",
+    "first_with": "22.1.0",
+    "last_without": "21.5.0"
+   },
+   {
+    "name": "processors.CallsiteParameterAdder",
+    "first_with": "21.5.0",
+    "last_without": "21.4.0"
+   },
+   {
+    "name": "processors.EventRenamer",
+    "first_with": "22.1.0",
+    "last_without": "21.5.0"
+   },
+   {
+    "name": "processors.LogfmtRenderer",
+    "first_with": "21.5.0",
+    "last_without": "21.4.0"
+   },
+   {
+    "name": "processors.dict_tracebacks",
+    "first_with": "22.1.0",
+    "last_without": "21.5.0"
+   },
+   {
+    "name": "processors.NAME_TO_LEVEL",
+    "first_with": "23.3.0",
+    "last_without": "23.2.0"
+   },
+   {
+    "name": "BytesLogger",
+    "first_with": "20.2.0",
+    "last_without": "20.1.0"
+   },
+   {
+    "name": "BytesLoggerFactory",
+    "first_with": "20.2.0",
+    "last_without": "20.1.0"
+   },
+   {
+    "name": "WriteLogger",
+    "first_with": "22.1.0",
+    "last_without": "21.5.0"
+   },
+   {
+    "name": "WriteLoggerFactory",
+    "first_with": "22.1.0",
+    "last_without": "21.5.0"
+   },
+   {
+    "name": "stdlib.ProcessorFormatter",
+    "first_with": "17.1.0",
+    "last_without": "16.1.0"
+   },
+   {
+    "name": "stdlib.ExtraAdder",
+    "first_with": "21.5.0",
+    "last_without": "21.4.0"
+   },
+   {
+    "name": "stdlib.recreate_defaults",
+    "first_with": "22.1.0",
+    "last_without": "21.5.0"
+   },
+   {
+    "name": "is_configured",
+    "first_with": "18.1.0",
+    "last_without": "17.2.0"
+   },
+   {
+    "name": "get_context",
+    "first_with": "20.2.0",
+    "last_without": "20.1.0"
+   },
+   {
+    "name": "testing.CapturingLogger",
+    "first_with": "20.2.0",
+    "last_without": "20.1.0"
+   },
+   {
+    "name": "testing.LogCapture",
+    "first_with": "20.1.0",
+    "last_without": "19.2.0"
+   }
+  ]
+ },
+ "python/tenacity": {
+  "ecosystem": "python",
+  "package": "tenacity",
+  "oldest": "2.0.0",
+  "newest": "9.2.1",
+  "looked_at": 43,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "RetryCallState",
+    "first_with": "5.0.1",
+    "last_without": "4.12.0"
+   },
+   {
+    "name": "retry_base",
+    "first_with": "7.0.0",
+    "last_without": "6.3.1"
+   },
+   {
+    "name": "retry_if_exception_cause_type",
+    "first_with": "8.1.0",
+    "last_without": "8.0.1"
+   },
+   {
+    "name": "retry_if_exception_message",
+    "first_with": "5.0.1",
+    "last_without": "4.12.0"
+   },
+   {
+    "name": "retry_if_not_exception_type",
+    "first_with": "8.0.0",
+    "last_without": "7.0.0"
+   },
+   {
+    "name": "retry_if_not_exception_message",
+    "first_with": "5.0.1",
+    "last_without": "4.12.0"
+   },
+   {
+    "name": "stop_before_delay",
+    "first_with": "8.3.0",
+    "last_without": "8.2.3"
+   },
+   {
+    "name": "wait_exponential_jitter",
+    "first_with": "8.1.0",
+    "last_without": "8.0.1"
+   },
+   {
+    "name": "wait_exception",
+    "first_with": "9.1.3",
+    "last_without": "9.1.2"
+   }
+  ]
+ },
+ "python/typing-extensions": {
+  "ecosystem": "python",
+  "package": "typing-extensions",
+  "oldest": "3.6.2",
+  "newest": "4.16.0",
+  "looked_at": 27,
+  "date": "2026-12-22",
+  "answers": [
+   {
+    "name": "Never",
+    "first_with": "4.1.0",
+    "last_without": "4.0.1"
+   },
+   {
+    "name": "LiteralString",
+    "first_with": "4.1.0",
+    "last_without": "4.0.1"
+   },
+   {
+    "name": "Unpack",
+    "first_with": "4.1.0",
+    "last_without": "4.0.1"
+   },
+   {
+    "name": "TypeVarTuple",
+    "first_with": "4.1.0",
+    "last_without": "4.0.1"
+   },
+   {
+    "name": "TypeIs",
+    "first_with": "4.10.0",
+    "last_without": "4.9.0"
+   },
+   {
+    "name": "ReadOnly",
+    "first_with": "4.9.0",
+    "last_without": "4.8.0"
+   },
+   {
+    "name": "TypeForm",
+    "first_with": "4.13.0",
+    "last_without": "4.12.2"
+   },
+   {
+    "name": "NoDefault",
+    "first_with": "4.12.0",
+    "last_without": "4.11.0"
+   },
+   {
+    "name": "Doc",
+    "first_with": "4.8.0",
+    "last_without": "4.7.1"
+   },
+   {
+    "name": "deprecated",
+    "first_with": "4.5.0",
+    "last_without": "4.4.0"
+   },
+   {
+    "name": "override",
+    "first_with": "4.4.0",
+    "last_without": "4.3.0"
+   },
+   {
+    "name": "Buffer",
+    "first_with": "4.6.0",
+    "last_without": "4.5.0"
+   },
+   {
+    "name": "dataclass_transform",
+    "first_with": "4.1.0",
+    "last_without": "4.0.1"
+   },
+   {
+    "name": "assert_never",
+    "first_with": "4.1.0",
+    "last_without": "4.0.1"
+   },
+   {
+    "name": "assert_type",
+    "first_with": "4.2.0",
+    "last_without": "4.1.1"
+   },
+   {
+    "name": "reveal_type",
+    "first_with": "4.1.0",
+    "last_without": "4.0.1"
+   },
+   {
+    "name": "get_overloads",
+    "first_with": "4.2.0",
+    "last_without": "4.1.1"
+   },
+   {
+    "name": "NamedTuple",
+    "first_with": "4.3.0",
+    "last_without": "4.2.0"
+   },
+   {
+    "name": "TypeAliasType",
+    "first_with": "4.6.0",
+    "last_without": "4.5.0"
+   },
+   {
+    "name": "get_protocol_members",
+    "first_with": "4.7.0",
+    "last_without": "4.6.3"
+   },
+   {
+    "name": "evaluate_forward_ref",
+    "first_with": "4.13.0",
+    "last_without": "4.12.2"
+   },
+   {
+    "name": "get_annotations",
+    "first_with": "4.13.0",
+    "last_without": "4.12.2"
+   }
+  ]
+ }
+}
