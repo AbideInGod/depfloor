@@ -44,6 +44,7 @@ class JsProject:
     sources: list[Path]
     ignore: set[str] = field(default_factory=set)
     skipped: list[tuple[str, str]] = field(default_factory=list)
+    manifest: dict[str, Any] = field(default_factory=dict)
 
 
 def _strings(value: Any, where: str) -> list[str]:
@@ -96,6 +97,7 @@ def load_project(root: Path) -> JsProject:
         sources=sources,
         ignore=set(ignore),
         skipped=skipped,
+        manifest=manifest,
     )
 
 

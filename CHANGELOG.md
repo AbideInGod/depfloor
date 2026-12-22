@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.0 (2026-12-22)
+
+- `depfloor diff PACKAGE OLD NEW` lists everything that a Python, npm, Rust or Java package
+  removed, changed and added between two versions.
+- `depfloor diff` compares your own library with its last release, or with a tag of git, and
+  says which version number the next release needs.
+- `depfloor test` runs the tests of a Python project with the oldest and the newest versions
+  that it allows, on as many versions of Python as you want. Only this command runs code.
+- `depfloor init` writes a workflow for GitHub Actions, and can set up Dependabot.
+- Warns about names that a Python, npm or Java package calls deprecated, and about packages that
+  your code imports but that you do not list. `--strict` makes the check fail because of them.
+- In JavaScript and TypeScript, checks methods of objects such as `client.send()` after
+  `const client = new Client()`, for packages that come with type declarations.
+- `--guards` shows code to paste that works with both the older and the newer versions.
+- The GitHub action shows a table on the page of each run, and has the input `strict`.
+- The programs that need no Python no longer wait for each other: if GitHub cannot build one,
+  the others are still attached to the release.
+- `depfloor upgrade --all` checks every project below a directory.
+- The GitHub action has the inputs `upgrade` and `diff`.
+- AI assistants can compare two versions, with the tool `compare_versions`.
+
 ## 0.8.0 (2026-12-22)
 
 - `depfloor upgrade` tells what breaks if you upgrade a dependency: what your code uses that

@@ -6,6 +6,7 @@ const vscode = require("vscode");
 const tool = require("./depfloor");
 
 const stopped = new WeakSet();
+const fixes = new WeakMap(); // by problem: what the light bulb can do
 
 /** On Windows, ending uvx alone would leave the Python that it started. */
 function stop(child) {
@@ -224,17 +225,32 @@ class Folder {
   show(project, report) {
     const base = tool.isFile(project) ? path.dirname(project) : project;
     const files = new Map();
-    for (const finding of report?.findings ?? []) {
-      const text = tool.explain(finding);
-      for (const usage of finding.usages) {
+    const { Warning, Information, Hint } = vscode.DiagnosticSeverity;
+    const all = (report?.findings ?? []).map((finding) => ({
+      text: tool.explain(finding),
+      usages: finding.usages,
+      severity: Warning,
+      code: finding.kind,
+      guard: finding.guard,
+      raises: finding.kind === "too-new" && finding.package in (report.suggested_floors ?? {}),
+    }));
+    for (const { text, usages, deprecated } of report ? tool.warnings(report) : []) {
+      const code = deprecated ? "deprecated" : "unlisted";
+      const tags = deprecated ? [vscode.DiagnosticTag.Deprecated] : undefined;
+      all.push({ text, usages, code, tags, severity: deprecated ? Hint : Information });
+    }
+    for (const { text, usages, severity, code, tags, guard, raises } of all) {
+      for (const usage of usages) {
         const uri = vscode.Uri.file(path.resolve(base, usage.path));
         const line = Math.max(0, (usage.line || 1) - 1);
         const column = Math.max(0, (usage.column || 1) - 1);
         // VS Code extends an empty range to the word that is there.
         const range = new vscode.Range(line, column, line, column);
-        const problem = new vscode.Diagnostic(range, text, vscode.DiagnosticSeverity.Warning);
+        const problem = new vscode.Diagnostic(range, text, severity);
+        if (tags) problem.tags = tags;
         problem.source = "depfloor";
-        problem.code = finding.kind;
+        problem.code = code;
+        fixes.set(problem, { guard, raises, project });
         const key = uri.toString();
         if (!files.has(key)) files.set(key, { uri, problems: [] });
         files.get(key).problems.push(problem);
@@ -254,6 +270,48 @@ class Folder {
   }
 }
 
+/** What the light bulb offers. VS Code hands out copies of the problems, so compare them. */
+function quickFixes(document, _range, context) {
+  const key = document.uri.toString();
+  const known = [...folders.values()].flatMap((folder) =>
+    [...folder.shown.values()].flatMap((files) => files.get(key)?.problems ?? []),
+  );
+  const actions = [];
+  const add = (title, problem, more) => {
+    const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+    actions.push(Object.assign(action, { diagnostics: [problem], ...more }));
+  };
+  for (const problem of context.diagnostics) {
+    if (problem.source !== "depfloor") continue;
+    const same = known.find(
+      (k) => k.message === problem.message && k.range.start.line === problem.range.start.line,
+    );
+    const { guard, raises, project } = (same && fixes.get(same)) ?? {};
+    if (raises) {
+      const command = { command: "depfloor.fix", title: "Raise", arguments: [project] };
+      add("Raise the lower bound", problem, { command });
+    }
+    if (typeof guard === "string") {
+      const command = { command: "depfloor.copy", title: "Copy", arguments: [guard] };
+      add("Copy code that works with both versions", problem, { command });
+    }
+    const line = document.lineAt(problem.range.start.line);
+    const comment = tool.ignoreComment(document.uri.fsPath, line.text);
+    if (comment) {
+      const edit = new vscode.WorkspaceEdit();
+      edit.insert(document.uri, line.range.end, comment);
+      add("Let depfloor ignore this line", problem, { edit });
+    }
+  }
+  return actions;
+}
+
+async function copyCommand(text) {
+  if (typeof text !== "string") return;
+  await vscode.env.clipboard.writeText(text);
+  vscode.window.showInformationMessage("depfloor: copied. Paste it, and adapt it to your code.");
+}
+
 function describe({ report, error }) {
   if (error) {
     output.appendLine(error);
@@ -263,6 +321,7 @@ function describe({ report, error }) {
   for (const { name, reason } of report.failed) output.appendLine(`failed ${name}: ${reason}`);
   const unsure = report.unsure?.length;
   if (unsure) output.appendLine(`not sure about ${unsure} of ${report.names} names`);
+  for (const { text } of tool.warnings(report)) output.appendLine(`warning: ${text}`);
   const checked = report.checked.length;
   const what = `${checked} dependenc${checked === 1 ? "y" : "ies"} checked`;
   output.appendLine(`${count(report.findings.length)}; ${what}`);
@@ -363,8 +422,8 @@ async function pickProject() {
   return (await vscode.window.showQuickPick(items, options))?.value;
 }
 
-async function fixCommand() {
-  const picked = await pickProject();
+async function fixCommand(wanted) {
+  const picked = allProjects().find(([, project]) => project === wanted) ?? (await pickProject());
   if (!picked) {
     if (!allProjects().length) vscode.window.showInformationMessage("depfloor found no project here.");
     return;
@@ -446,6 +505,12 @@ function activate(context) {
     status,
     vscode.commands.registerCommand("depfloor.check", checkCommand),
     vscode.commands.registerCommand("depfloor.fix", fixCommand),
+    vscode.commands.registerCommand("depfloor.copy", copyCommand),
+    vscode.languages.registerCodeActionsProvider(
+      { scheme: "file" },
+      { provideCodeActions: quickFixes },
+      { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] },
+    ),
     vscode.commands.registerCommand("depfloor.output", () => output.show()),
     vscode.commands.registerCommand("depfloor.cancel", () => {
       for (const folder of folders.values()) folder.cancel();

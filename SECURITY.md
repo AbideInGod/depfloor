@@ -5,7 +5,8 @@ on the Security tab, not in a public issue.
 
 depfloor reads untrusted input: packages from an index and the project being checked.
 Its main guarantee is that it never executes, imports, builds or unpacks to disk any of
-it. Anything that breaks that guarantee is a vulnerability. So is a package or project
+it. The one exception is `depfloor test`, which installs a project and runs its tests, and is
+only for projects that you trust. Anything that breaks that guarantee is a vulnerability. So is a package or project
 that makes depfloor
 
 - write outside its cache (with `--fix`, outside the project's own dependency files),

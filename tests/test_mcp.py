@@ -44,7 +44,7 @@ def test_start():
     assert found["serverInfo"] == {"name": "depfloor", "version": __version__}
     assert not talk({"jsonrpc": "2.0", "method": "notifications/initialized"})
     names = [tool["name"] for tool in ask("tools/list")["tools"]]
-    assert names == ["check_project", "check_upgrade", "when_added"]
+    assert names == ["check_project", "check_upgrade", "when_added", "compare_versions"]
 
 
 def test_tools(project):

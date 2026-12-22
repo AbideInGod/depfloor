@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
+from .. import unlisted
 from ..api import ArchiveError
 from ..check import Loaded, Result, compare
 from ..index import PackageIndexError, TooLargeError
@@ -54,6 +55,7 @@ def check(
     result = Result(skipped=list(project.skipped))
     declared = {d.name: d for d in project.dependencies if d.name not in project.ignore}
     by_symbol: dict[JsSymbol, list[Usage]] = defaultdict(list)
+    others: dict[str, list[Usage]] = defaultdict(list)
     for path in project.sources:
         try:
             usages = find_usages(path)
@@ -61,8 +63,11 @@ def check(
             result.unparsed.append((path, str(exc)))
             continue
         for usage in usages:
-            if package_name(usage.symbol.specifier) in declared:
+            name = package_name(usage.symbol.specifier)
+            if name in declared:
                 by_symbol[usage.symbol].append(usage)
+            elif usage.symbol.name is None:
+                others[name].append(usage)
     imported = {
         package_name(s.specifier)
         for s, uses in by_symbol.items()
@@ -92,5 +97,11 @@ def check(
         loaded = list(pool.map(load, declared.values()))
     ready = result.sort(zip(declared, loaded, strict=True))
     compare(by_symbol, ready, result, project.ignore, locate, between)
+    manifests = {
+        r.name: r.package(r.versions[-1]).manifest for r in loaded if isinstance(r, NpmReleases)
+    }
+    result.unlisted = unlisted.javascript(
+        others, project.manifest, manifests, project.root, project.ignore
+    )
     result.only(upgrade)
     return result

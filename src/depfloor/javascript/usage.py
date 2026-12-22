@@ -17,6 +17,9 @@ VERSION = re.compile(r"version", re.IGNORECASE)
 CHECKS_AFTER = {"&&", "||", "??", "?", "?.", "===", "!==", "==", "!=", "&&=", "||=", "??="}
 CHECKS_BEFORE = {"typeof", "!", "&&", "||", "??", "in"}
 
+CONTINUES = {"as", "satisfies", "instanceof", "in"}
+ACCESS = {"public", "private", "protected", "readonly", "..."}
+
 MAX_FILE = 4 * 1024 * 1024
 
 
@@ -33,6 +36,10 @@ def find_usages(path: Path) -> list[Usage]:
     return _Finder(path, read_source(path, MAX_FILE).decode("utf-8", "replace")).usages
 
 
+def before_new(texts: list[str], index: int) -> bool:
+    return index > 0 and texts[index - 1] == "new"
+
+
 class _Finder:
     def __init__(self, path: Path, source: str) -> None:
         self.path = path
@@ -47,6 +54,7 @@ class _Finder:
         self.usages: list[Usage] = []
         self.bindings: dict[str, _Binding] = {}
         self.ambiguous: set[str] = set()
+        self.made: set[str] = set()  # names of objects that were looked at
         conditions, versions = self._conditions()
         self.conditions = Ranges((start + 1, end - 1) for start, end in conditions)
         self.imports: set[int] = set()  # tokens that belong to import statements
@@ -140,6 +148,10 @@ class _Finder:
         if index + 1 >= len(self.tokens) or self.tokens[index + 1].kind != "string":
             return
         specifier = self.tokens[index + 1].value
+        has_names = braces >= 0 and self.texts[braces + 1] != "}"
+        is_only_types = has_names and not list(names_in_braces(self.tokens, braces))
+        if is_only_types and not default and not namespace:
+            return  # import { type A }
         self.imports.update(range(start, index + 2))
         self._record(JsSymbol(specifier), index + 1)
         if default:
@@ -232,6 +244,8 @@ class _Finder:
             symbol = binding.symbol
             if binding.is_module:
                 if self.texts[index + 1] not in (".", "?."):
+                    if binding.symbol.of_default and before_new(self.texts, index):
+                        self._made(binding.symbol, index, False)
                     continue
                 end = index + 2
                 member = self.texts[end]
@@ -256,10 +270,75 @@ class _Finder:
                 checked.add(attribute)  # if (isFunction(lib.g))
         for symbol, index in used:
             guarded = symbol.name in checked
+            self._made(symbol, index, guarded)
             if not binding.is_checked:
                 self._record(symbol, index, guarded)
             if self.texts[index + 1] == "(" and symbol.name and not symbol.of_default:
                 self._options(symbol, index + 1, guarded)
+
+    def _made(self, symbol: JsSymbol, index: int, guarded: bool) -> None:
+        """Record what is called on the object in ``const name = new Class(...)``."""
+        if not symbol.name:
+            if not symbol.of_default:
+                return
+            symbol = JsSymbol(symbol.specifier, "default")
+        elif symbol.of_default:
+            return
+        start = index - 2 if self.texts[index - 1] == "." else index
+        if start < 4 or self.texts[start - 1] != "new" or self.texts[start - 2] != "=":
+            return
+        place = start - 3
+        if self.tokens[place].kind != "name" or self.texts[place - 1] not in ("const", "let"):
+            return
+        end = index + 1
+        if self.texts[end] == "<":  # new Map<string, number>()
+            while end < min(len(self.tokens), index + 100) and self.texts[end] != "(":
+                end += 1
+        if self.texts[end] != "(" or not self._ends_after(closing(self.tokens, end)):
+            return
+        name = self.texts[place]
+        if name in self.made:
+            return  # Made twice, so that the first time was in vain, too.
+        self.made.add(name)
+        places = [
+            i
+            for i in self.positions.get(name, ())
+            if i != place and self.texts[i - 1] not in (".", "?.")
+        ]
+        if name in self.bindings or any(map(self._may_declare, places)):
+            return
+        called, checked = [], set()
+        for i in places:
+            if self.texts[i - 1] == "in" and i > 1 and self.tokens[i - 2].kind == "string":
+                checked.add(self.tokens[i - 2].value)
+            if self.texts[i + 1] not in (".", "?."):
+                continue
+            member, after = self.texts[i + 2], self.texts[i + 3]
+            before = self.texts[i - 1]
+            if after == "(" and before not in CHECKS_BEFORE - {"&&", "||", "??", "!"}:
+                called.append((member, i + 2))
+            elif (
+                after in CHECKS_AFTER
+                or before in CHECKS_BEFORE
+                or after == "="
+                or i in self.conditions
+            ):
+                checked.add(member)
+        for member, i in called:
+            self._record(replace(symbol, member=member), i, guarded or member in checked)
+
+    def _ends_after(self, index: int) -> bool:
+        """Whether the statement ends there: ``new A() as B`` or ``new A() ?? b`` is no A."""
+        after = self.texts[index + 1]
+        if after in ("", ";", ",", "}"):
+            return True
+        is_word = self.tokens[index + 1].kind == "name" and after not in CONTINUES
+        return is_word and self.tokens.on_new_line(index + 1)
+
+    def _may_declare(self, index: int) -> bool:
+        if self.texts[index + 1] == ":" and self.texts[index - 1] in ("(", ",", *ACCESS):
+            return True  # (name: Type), or a key of an object
+        return self._declares(index)
 
     def _options(self, symbol: JsSymbol, start: int, guarded: bool) -> None:
         """Record the keys of objects that are written out in the arguments."""

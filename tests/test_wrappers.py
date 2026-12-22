@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 
 from depfloor import __version__, report
-from depfloor.check import Finding, Result
+from depfloor.check import Deprecated, Finding, Result
+from depfloor.unlisted import Unlisted
 from depfloor.usage import Usage
 
 ROOT = Path(__file__).parent.parent
@@ -144,7 +145,8 @@ def test_extension_shows_findings(tmp_path: Path) -> None:
     assert "1 problem found" in seen["status"]
     assert seen["messages"] == []
     about = json.loads((EXTENSION / "package.json").read_text(encoding="utf-8"))
-    assert seen["commands"] == sorted(c["command"] for c in about["contributes"]["commands"])
+    offered = {c["command"] for c in about["contributes"]["commands"]}
+    assert set(seen["commands"]) == offered | {"depfloor.copy"}  # which only the light bulb uses
 
 
 @needs_both
@@ -159,6 +161,49 @@ def test_extension_raises_only_after_a_yes(tmp_path: Path) -> None:
     assert cat.read_text() == CAT.replace("1.2", "1.3")
     assert seen["problems"] == {}
     assert "raised 1 lower bound." in seen["messages"][-1]["text"]
+
+
+@needs_both
+def test_extension_offers_fixes(tmp_path: Path) -> None:
+    (tmp_path / "cat.lol").write_text(CAT)
+    settings = {"path": PROGRAM, "answer": "Raise"}
+    seen = extension(tmp_path, settings, "settle", "actions:cat.lol", "do:Raise")
+    assert [a["title"] for a in seen["actions"]] == ["Raise the lower bound"]
+    assert (tmp_path / "cat.lol").read_text() == CAT.replace("1.2", "1.3")
+
+
+@needs_node
+def test_extension_says_the_same_warnings(tmp_path: Path) -> None:
+    result = Result(
+        deprecated=[
+            Deprecated("lib", "2.0", "lib.old", "use new", []),
+            Deprecated("lib", "2.0", "lib.older", "", []),
+        ],
+        unlisted=[Unlisted("yaml", "", []), Unlisted("inner", "lib", [])],
+    )
+    script = (
+        "const t = require(process.argv[1]); const r = t.readReport(process.argv[2]);"
+        "console.log(JSON.stringify(t.warnings(r).map((w) => w.text)))"
+    )
+    done = node("-e", script, EXTENSION / "depfloor.js", report.as_json(result, ROOT))
+    assert json.loads(done.stdout) == [text for text, _ in report._warned(result)]
+
+
+@needs_node
+def test_ignoring_a_line_never_breaks_it() -> None:
+    lines = ["x = 1", "x = \\", 'x("""a', "x(`a"]
+    script = (
+        "const t = require(process.argv[1]); const lines = JSON.parse(process.argv[2]);"
+        "const all = ['a.py', 'a.ts', 'a.vue'].map((f) => lines.map((l) => t.ignoreComment(f, l)));"
+        "console.log(JSON.stringify(all))"
+    )
+    done = node("-e", script, EXTENSION / "depfloor.js", json.dumps(lines))
+    nothing = [None] * 3
+    assert json.loads(done.stdout) == [
+        ["  # depfloor: ignore", *nothing],
+        [" // depfloor: ignore", *nothing],
+        [None, *nothing],
+    ]
 
 
 @needs_both

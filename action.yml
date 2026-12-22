@@ -17,6 +17,17 @@ inputs:
   baseline:
     description: A file made by --save-baseline, to report only what is not in it
     default: ""
+  upgrade:
+    description: Report what breaks with the newest versions of all dependencies, if this is true
+    default: "false"
+  diff:
+    description: >-
+      Compare a Python, JavaScript or Rust library with its last release, if this is true. Fails
+      if something breaks and the version number does not say so
+    default: "false"
+  strict:
+    description: Fail because of warnings, too, such as about deprecated names, if this is true
+    default: "false"
   fix:
     description: >-
       Open a pull request that raises the lower bounds that are too low, if this is true.
@@ -51,8 +62,42 @@ runs:
         DEPFLOOR_LANGUAGE: ${{ inputs.language }}
         DEPFLOOR_ALL: ${{ inputs.all }}
         DEPFLOOR_BASELINE: ${{ inputs.baseline }}
+        DEPFLOOR_UPGRADE: ${{ inputs.upgrade }}
+        DEPFLOOR_DIFF: ${{ inputs.diff }}
+        DEPFLOOR_STRICT: ${{ inputs.strict }}
       run: |
-        options=(--format github "--language=$DEPFLOOR_LANGUAGE")
+        run() { uvx --no-config --python ">=3.12" --from "$DEPFLOOR_SOURCE" depfloor "$@"; }
+        if [ "$DEPFLOOR_DIFF" = true ] && [ "$DEPFLOOR_UPGRADE$DEPFLOOR_ALL$DEPFLOOR_BASELINE" != falsefalse ]; then
+          echo "::error::depfloor: diff does not go together with upgrade, all or baseline; use two steps"
+          exit 2
+        fi
+        if [ "$DEPFLOOR_UPGRADE" = true ] && [ -n "$DEPFLOOR_BASELINE" ]; then
+          echo "::error::depfloor: upgrade does not go together with baseline"
+          exit 2
+        fi
+        if [ "$DEPFLOOR_DIFF" = true ]; then
+          options=(--format markdown "--path=$DEPFLOOR_PATH")
+          if [ "$DEPFLOOR_LANGUAGE" != auto ]; then options+=("--language=$DEPFLOOR_LANGUAGE"); fi
+          code=0
+          run diff "${options[@]}" > "$RUNNER_TEMP/depfloor.md" || code=$?
+          # Names of others must not be taken for commands.
+          token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          echo "::stop-commands::$token"
+          cat "$RUNNER_TEMP/depfloor.md"
+          echo "::$token::"
+          cat "$RUNNER_TEMP/depfloor.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+        fi
+        options=(--format github "--summary=$GITHUB_STEP_SUMMARY")
+        if [ "$DEPFLOOR_STRICT" = true ]; then options+=(--strict); fi
+        if [ "$DEPFLOOR_UPGRADE" = true ]; then
+          options=(upgrade "${options[@]}" "--path=$DEPFLOOR_PATH")
+          if [ "$DEPFLOOR_LANGUAGE" != auto ]; then options+=("--language=$DEPFLOOR_LANGUAGE"); fi
+          if [ "$DEPFLOOR_ALL" = true ]; then options+=(--all); fi
+          run "${options[@]}"
+          exit
+        fi
+        options+=("--language=$DEPFLOOR_LANGUAGE")
         if [ "$DEPFLOOR_ALL" = true ]; then options+=(--all); fi
         if [ -n "$DEPFLOOR_BASELINE" ]; then options+=("--baseline=$DEPFLOOR_BASELINE"); fi
-        uvx --no-config --python ">=3.12" --from "$DEPFLOOR_SOURCE" depfloor "${options[@]}" -- "$DEPFLOOR_PATH"
+        run "${options[@]}" -- "$DEPFLOOR_PATH"

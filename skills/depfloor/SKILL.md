@@ -18,7 +18,7 @@ uvx depfloor@latest --format json
 Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py`, `package.json`,
 `composer.json`, `Cargo.toml`, `go.mod`, `pom.xml`, `build.gradle` or a `.csproj` file.
 It needs [uv](https://docs.astral.sh/uv/). In a monorepo, add `--all`. If you have the tools
-`check_project`, `check_upgrade` and `when_added` of depfloor, use those instead.
+`check_project`, `check_upgrade`, `when_added` and `compare_versions` of depfloor, use those instead.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -31,10 +31,17 @@ It needs [uv](https://docs.astral.sh/uv/). In a monorepo, add `--all`. If you ha
 ```bash
 uvx depfloor@latest upgrade pydantic react@19 --format json   # what the project uses that is gone
 uvx depfloor@latest when httpx "httpx.get(proxy)"             # which release added or removed it
+uvx depfloor@latest diff httpx 0.27.0 0.28.0 --format json    # all that a package changed
+uvx depfloor@latest diff --format json                        # this library since its last release
 ```
 
 `upgrade` starts from the version in the lock file. For `when`, exit code 1 means that no
-release looked at has the name, and 2 that depfloor cannot tell.
+release looked at has the name, and 2 that depfloor cannot tell. `diff` is for Python, JavaScript,
+Rust and Java; 1 means that something breaks, and `next_version` is what the version should be.
+
+`uvx depfloor@latest test` runs the tests of a Python project with the oldest and newest versions.
+Unlike the rest, it installs and runs code, so only use it for a project whose tests you would
+run anyway.
 
 ## Act on a finding
 
@@ -42,6 +49,9 @@ release looked at has the name, and 2 that depfloor cannot tell.
   bound, with `uvx depfloor@latest --fix`, or keep the bound and guard the use with a fallback.
   A higher bound can be a breaking change for the users of a library, so ask if you
   cannot tell which one the project prefers.
+- `guard` is code that works with both versions, if there is a usual way.
+- `deprecated` and `unlisted` are warnings: names that will go away, and packages that are
+  imported but not declared. Fix those in code that you are changing anyway, and mention the rest.
 - `reason` is set if the function is there, but does not accept the call.
 - `kind: "removed"`: the newest allowed release lacks the symbol. Move to the replacement,
   or add an upper bound. `--fix` does not do this.

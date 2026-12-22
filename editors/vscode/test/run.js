@@ -29,6 +29,7 @@ const vscode = {
   Range: class {
     constructor(line, column) {
       Object.assign(this, { line, column });
+      Object.defineProperty(this, "start", { value: { line, column } });
     }
   },
   Diagnostic: class {
@@ -36,9 +37,24 @@ const vscode = {
       Object.assign(this, { range, message: text, severity });
     }
   },
-  DiagnosticSeverity: { Warning: 1 },
+  DiagnosticSeverity: { Warning: 1, Information: 2, Hint: 3 },
+  DiagnosticTag: { Deprecated: 2 },
+  CodeActionKind: { QuickFix: "quickfix" },
+  CodeAction: class {
+    constructor(title) {
+      this.title = title;
+    }
+  },
+  WorkspaceEdit: class {
+    insert(uri, position, text) {
+      Object.assign(this, { file: uri.fsPath, position, text });
+    }
+  },
   StatusBarAlignment: { Left: 1 },
-  env: { openExternal: async (uri) => seen.messages.push({ kind: "link", text: String(uri) }) },
+  env: {
+    clipboard: { writeText: async (text) => (seen.copied = text) },
+    openExternal: async (uri) => seen.messages.push({ kind: "link", text: String(uri) }),
+  },
   window: {
     createOutputChannel: () => ({
       ...nothing,
@@ -65,6 +81,7 @@ const vscode = {
     showQuickPick: async (items) => items[0],
   },
   languages: {
+    registerCodeActionsProvider: (_, provider) => ((seen.provider = provider), nothing),
     createDiagnosticCollection: () => ({
       ...nothing,
       set(uri, problems) {
@@ -106,11 +123,22 @@ async function main() {
     if (step.startsWith("save:")) {
       savers.forEach((run) => run({ uri: uriOf(path.join(folder, step.slice(5))) }));
       await pause(10);
+    } else if (step.startsWith("actions:")) {
+      const name = step.slice(8);
+      const uri = uriOf(path.join(folder, name));
+      const document = { uri, lineAt: (line) => ({ text: "", range: { end: { line, column: 99 } } }) };
+      // Copies, as in VS Code.
+      const diagnostics = seen.problems[name].map((p) => ({ ...p }));
+      seen.actions = seen.provider.provideCodeActions(document, undefined, { diagnostics });
+    } else if (step.startsWith("do:")) {
+      const { command } = seen.actions.find((a) => a.title.startsWith(step.slice(3)));
+      await commands.get(command.command)(...command.arguments);
     } else if (step.startsWith("wait:")) await pause(Number(step.slice(5)));
     else if (step === "settle") await settle();
     else await commands.get(step)();
   }
   await settle();
+  delete seen.provider;
   seen.commands = [...commands.keys()].sort();
   console.log(JSON.stringify(seen));
   extension.deactivate();

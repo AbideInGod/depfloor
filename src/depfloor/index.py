@@ -180,6 +180,8 @@ class Index:
         self.url = url.rstrip("/") + "/"
         self.cache = cache or cache_dir()
 
+    include_yanked = False  # to compare them, as nobody should install them
+
     def releases(self, name: str, pythons: list[str]) -> dict[Version, Archive]:
         """Every release that is not yanked and can be installed on one of ``pythons``."""
         body, _, base = get(f"{self.url}{name}/", MAX_INDEX, INDEX_HEADERS)
@@ -192,7 +194,7 @@ class Index:
         found: dict[Version, list[tuple[tuple[int, bool, int], Archive]]] = {}
         for item in files:
             try:
-                parsed = _parse_file(item, base, pythons)
+                parsed = _parse_file(item, base, pythons, self.include_yanked)
             except (KeyError, TypeError, ValueError, AttributeError):
                 continue  # Not a file that an installer could use either.
             if parsed:
@@ -268,11 +270,11 @@ def _matching(requires: str, pythons: tuple[str, ...]) -> list[str]:
 
 
 def _parse_file(
-    item: Any, base: str, pythons: list[str]
+    item: Any, base: str, pythons: list[str], include_yanked: bool = False
 ) -> tuple[Version, tuple[int, bool, int], Archive] | None:
     filename = item["filename"]
     digest = item["hashes"]["sha256"].lower()
-    if item.get("yanked") or not re.fullmatch(r"[0-9a-f]{64}", digest):
+    if (item.get("yanked") and not include_yanked) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         return None
     if requires := item.get("requires-python"):
         pythons = _matching(requires, tuple(pythons))

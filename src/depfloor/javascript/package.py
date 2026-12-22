@@ -17,6 +17,7 @@ from typing import Any
 
 from ..api import State
 from .commonjs import read_commonjs
+from .declarations import Declarations, entry_of
 from .holders import changes, changes_unnamed, uses_this
 from .options import Functions
 from .tokens import TokenCache, Tokens, closing, names_in_braces, tokenize
@@ -35,7 +36,8 @@ INHERITED = {
     "defaultMaxListeners", "EventEmitter", "EventEmitterAsyncResource", "addAbortListener",
     "captureRejectionSymbol", "captureRejections", "errorMonitor", "getEventListeners",
     "usingDomains", "init", "pipe", "read", "write", "end", "destroy", "from", "Readable",
-    "super_", "Writable", "Duplex", "Transform", "PassThrough", "Stream",
+    "message", "stack", "cause", "captureStackTrace", "stackTraceLimit", "super_",
+    "Writable", "Duplex", "Transform", "PassThrough", "Stream",
 }  # fmt: skip
 MAX_FOLLOWED = 5_000
 MAX_FOREIGN = 50
@@ -76,6 +78,11 @@ PASSED_ON = re.compile(
     rb"""(?:\bexports\.|\b\w+\.|[{,]\s*)[a-z_$][\w$]*\s*[=:]\s*require\(\s*["'](\.{1,2}/[^"'\n]*)["']"""
 )
 PATHS = re.compile(rb"""["'](\.{1,2}(?:/[^"'\n]*)?)["']""")
+IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
+NOT_FOR_OTHERS = re.compile(
+    r"(?i)^(?:index|main|gulpfile|gruntfile|jakefile|makefile|build|test|tests|example|bench\w*|"
+    r"setup|rollup\b.*|webpack\b.*|karma\b.*|jest\b.*|babel\b.*|bower|component)$|\.|\bconfig\b"
+)
 # In bundles, "exports" may belong to a module inside.
 BUNDLED = re.compile(rb"__webpack_require__|__commonJS|parcelRequire|_dereq_")
 
@@ -89,13 +96,17 @@ class JsSymbol:
     of_default: bool = False  # a member of what `import x from "..."` gives
     keyword: str | None = None  # an option in the object that is given to the function
     position: int = 0  # of that object in the arguments
+    member: str | None = None  # of an object that `new name()` makes
 
     @property
     def path(self) -> tuple[str, ...]:
-        return (self.specifier, self.name) if self.name else (self.specifier,)
+        return tuple(p for p in (self.specifier, self.name, self.member) if p)
 
     def __str__(self) -> str:
         path = ".".join(self.path)
+        if self.member:
+            made = self.specifier if self.name == "default" else f"{self.specifier}.{self.name}"
+            return f"{made}().{self.member}"
         return f"{path}({{ {self.keyword} }})" if self.keyword else path
 
 
@@ -154,6 +165,7 @@ class JsPackage:
         self._users: dict[str, set[str]] | None = None
         self._changed: dict[str, bool] = {}
         self._set_on_objects: dict[str, bool] = {}
+        self._declarations = Declarations(files)
 
     def _manifest(self, path: str) -> dict[str, Any]:
         try:
@@ -166,11 +178,123 @@ class JsPackage:
 
     def state(self, symbol: JsSymbol) -> State:
         try:
+            if symbol.member:
+                return self._made(symbol, symbol.member)
             if symbol.keyword:
                 return self._option(symbol, symbol.keyword)
             return self._state(symbol)
         except RecursionError:
             return State.UNKNOWN
+
+    def _declared_in(self, symbol: JsSymbol) -> str | None:
+        """The file with the TypeScript declarations for what an import gives."""
+        subpath = symbol.specifier[len(package_name(symbol.specifier)) + 1 :]
+        exports = self.manifest.get("exports")
+        return entry_of(
+            self.manifest,
+            lambda: _select(exports, subpath) if exports is not None else None,
+            self.files,
+            subpath,
+            self._entries(subpath)[1],
+        )
+
+    def _made(self, symbol: JsSymbol, member: str) -> State:
+        """Whether objects of a class have a member.
+
+        Declarations can lack what the code has. So it is only missing if they lack it, and
+        no file of the package has the name anywhere.
+        """
+        state = self._state(replace(symbol, member=None))
+        if state is not State.EXISTS:
+            return state
+        entry = self._declared_in(symbol)
+        found = self._declarations.members(entry, symbol.name or "") if entry else None
+        if found is None or member in found.hidden:
+            return State.UNKNOWN
+        if member in found.names:
+            return State.EXISTS
+        is_gone = found.complete and member not in INHERITED and self._never_mentions(member)
+        return State.MISSING if is_gone else State.UNKNOWN
+
+    def deprecated(self, symbol: JsSymbol) -> str | None:
+        """What the declarations say, or None if it is not surely deprecated."""
+        if symbol.keyword or symbol.name is None or symbol.of_default:
+            return None
+        entry = self._declared_in(symbol)
+        if entry is None:
+            return None
+        if not symbol.member:
+            return self._declarations.deprecated(entry, symbol.name)
+        found = self._declarations.members(entry, symbol.name)
+        notes = found.notes.get(symbol.member, []) if found else []
+        return notes[-1] if notes and None not in notes else None
+
+    @property
+    def is_open(self) -> bool:
+        """Whether what the package itself exports was not read completely."""
+        state, entries = self._entries("")
+        found = [self._exports(entry) for entry in entries]
+        return state is State.EXISTS and any(not f.complete or bool(f.foreign) for f in found)
+
+    def public(self, package: str) -> list[JsSymbol]:
+        """The names that others can import, as far as they are known."""
+        exports = self.manifest.get("exports")
+        paths = [""]
+        if isinstance(exports, dict) and any(str(k).startswith(".") for k in exports):
+            keys = [k for k in exports if k.startswith(".") and "*" not in k and k[-1] != "/"]
+            paths = ["" if k == "." else k[2:] for k in keys if not k.endswith(".json")]
+        else:
+            # Those next to package.json are often meant for others, such as "uuid/v4".
+            main = {e for _, entries in [self._entries("")] for e in entries}
+            tops = [
+                p.rpartition(".")[0]
+                for p in sorted(self.files)
+                if p.endswith((".js", ".mjs", ".cjs")) and "/" not in p and p not in main
+            ]
+            paths += [p for p in tops if p[:1] != "." and not NOT_FOR_OTHERS.search(p)]
+        found = []
+        for path in dict.fromkeys(paths[:MAX_ENTRIES]):
+            state, entries = self._entries(path)
+            if state is not State.EXISTS:
+                continue
+            specifier = f"{package}/{path}" if path else package
+            found.append(JsSymbol(specifier))
+            names = {name for entry in entries for name in self._exports(entry).names}
+            found += [JsSymbol(specifier, n) for n in sorted(names) if n and n[0] != "_"]
+        return found
+
+    def is_function(self) -> bool | None:
+        """Whether the package itself can be called, or None if that is unclear."""
+        answers = {self._gives_function(entry) for entry in self._entries("")[1]}
+        return answers.pop() if len(answers) == 1 else None
+
+    def _gives_function(self, path: str) -> bool | None:
+        if self._file(path).is_module:
+            return False
+        tokens = self._tokenize(path) if path.endswith(SCRIPTS) else None
+        if tokens is None:
+            return None
+        texts = [t.text for t in tokens]
+        starts = [
+            i + 4
+            for i in tokens.names.get("module", ())
+            if texts[i + 1 : i + 4] == [".", "exports", "="]
+        ]
+        if not starts:
+            return False if tokens.names.get("exports") else None
+        if len(starts) > 1 or starts[0] + 1 >= len(texts):
+            return None
+        word, after = texts[starts[0]], texts[starts[0] + 1]
+        if word == "exports" and after == "=":
+            word, after = texts[starts[0] + 2], ""
+        if word in ("function", "class") or (word == "async" and after == "function"):
+            return True
+        if word == "{":
+            return False
+        if after in (".", "(", "[", "?") or not IDENTIFIER.fullmatch(word):
+            return None
+        kinds = {texts[i - 1] for i in tokens.names[word] if i}
+        return True if kinds & {"function", "class"} else None
 
     def _option(self, symbol: JsSymbol, option: str) -> State:
         state = self._state(replace(symbol, keyword=None, position=0))

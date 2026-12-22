@@ -22,6 +22,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import NamedTuple, TypeGuard
 
+from .deprecated import note
+
 # Limits for hostile archives. Larger source files are treated like compiled ones.
 MAX_SOURCE = 2 * 1024 * 1024
 MAX_TOTAL_SOURCE = 100 * 1024 * 1024
@@ -439,6 +441,17 @@ class Package:
         except (_TooComplexError, RecursionError):
             pass
         return ""
+
+    def deprecated(self, symbol: Symbol) -> str | None:
+        """What the source says about it, or None if it is not surely deprecated."""
+        self._steps = 0
+        try:
+            state, resolved = self._resolve(symbol)
+        except (_TooComplexError, RecursionError):
+            return None
+        if state is not State.EXISTS or not isinstance(resolved, (ClassRef, FunctionRef)):
+            return None
+        return None if resolved.module.dynamic else note(resolved.node)
 
     def _refuses(self, symbol: Symbol, resolved: Resolved, call: Call) -> str | None:
         """What is wrong with the call: nothing (""), or None if that is unclear."""

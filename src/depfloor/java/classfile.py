@@ -19,6 +19,10 @@ class ClassFile:
     interfaces: list[str]
     members: dict[str, bool] = field(default_factory=dict)  # whether others can use them
     inner: set[str] = field(default_factory=set)  # nested classes, without what is around them
+    # The types of each member that is not private, as in "(I)V", and whether others can use it.
+    types: dict[str, dict[str, bool]] = field(default_factory=dict)
+    is_deprecated: bool = False
+    deprecated: dict[str, bool] = field(default_factory=dict)  # whether all of that name are
 
 
 def read_class(data: bytes) -> ClassFile:
@@ -79,19 +83,27 @@ def _read(data: bytes) -> ClassFile:
         (members,) = struct.unpack_from(">H", data, position)
         position += 2
         for _ in range(members):
-            access, name, _, attributes = struct.unpack_from(">HHHH", data, position)
+            access, name, kind, attributes = struct.unpack_from(">HHHH", data, position)
             position += 8
+            is_deprecated = False
             for _ in range(attributes):
-                position += 6 + struct.unpack_from(">I", data, position + 2)[0]
+                about, length = struct.unpack_from(">HI", data, position)
+                is_deprecated |= pool[about] == b"Deprecated"
+                position += 6 + length
             if not access & PRIVATE:
                 usable = bool(access & (PUBLIC | PROTECTED)) and not access & SYNTHETIC
                 word = text(name)
                 result.members[word] = usable or result.members.get(word, False)
+                result.types.setdefault(word, {})[text(kind)] = usable
+                if usable:
+                    known = result.deprecated.get(word, True)
+                    result.deprecated[word] = known and is_deprecated
     (attributes,) = struct.unpack_from(">H", data, position)
     position += 2
     inside: dict[str, bool] | None = None
     for _ in range(attributes):
         name, length = struct.unpack_from(">HI", data, position)
+        result.is_deprecated |= text(name) == "Deprecated"
         if text(name) == "InnerClasses":
             (classes,) = struct.unpack_from(">H", data, position + 6)
             if length != 2 + 8 * classes or inside is not None:

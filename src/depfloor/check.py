@@ -15,6 +15,7 @@ from packaging.version import Version
 from .api import ArchiveError, Call, Package, State, Symbol, read_sdist, read_wheel, wheel_package
 from .index import Archive, Index, PackageIndexError, TooLargeError
 from .project import Dependency, Project
+from .unlisted import Unlisted, python
 from .upgrade import Upgrade, canonical
 from .usage import Usage, find_flags, find_usages
 
@@ -48,6 +49,17 @@ class Finding:
 
 
 @dataclass
+class Deprecated:
+    """The newest release still has it, but says that it should not be used."""
+
+    package: str
+    version: Any
+    symbol: Any
+    note: str
+    usages: list[Usage]
+
+
+@dataclass
 class Result:
     findings: list[Finding] = field(default_factory=list)
     checked: list[tuple[str, Any, Any]] = field(default_factory=list)
@@ -62,6 +74,8 @@ class Result:
     known: int = 0  # findings that a baseline hides, at least in part
     is_upgrade: bool = False  # ``checked`` has the versions in use and those to upgrade to
     is_unmet: bool = False  # an upgrade that was asked for could not be checked
+    deprecated: list[Deprecated] = field(default_factory=list)
+    unlisted: list[Unlisted] = field(default_factory=list)
     origin: str = ""  # where the versions in use come from
 
     def sort(
@@ -96,6 +110,8 @@ class Result:
         self.failed = [entry for entry in self.failed if wants(entry[0])]
         self.unsure = [entry for entry in self.unsure if wants(entry[0])]
         self.unused = [name for name in self.unused if wants(name)]
+        self.deprecated = [entry for entry in self.deprecated if wants(entry.package)]
+        self.unlisted = []
 
 
 class Answers(Protocol):
@@ -238,6 +254,8 @@ def check(
     # What is guarded everywhere cannot lead to a finding, so do not download it.
     imported = {s.module[0] for s, uses in by_symbol.items() if not all(u.guarded for u in uses)}
     providers: dict[str, list[str]] = defaultdict(list)
+    known: set[str] = set()  # modules of all dependencies
+    read: set[str] = set()  # dependencies whose modules are known
     used: dict[str, set[str]] = {}
 
     def find(dependency: Dependency) -> PythonReleases | Exception | str | None:
@@ -247,6 +265,8 @@ def check(
             if not releases.versions:
                 return "no matching release on the index"
             top_level, regular = releases.top_level()
+            known.update(top_level)
+            read.add(dependency.name)
             if imported.isdisjoint(top_level):
                 return None
             if not dependency.has_floor and not upgrade:
@@ -294,6 +314,11 @@ def check(
 
     ready = result.sort(zip((d.name for d in dependencies), loaded, strict=True))
     compare(by_symbol, ready, result, project.ignore, locate, between)
+    if not project.skipped and read == {d.name for d in project.dependencies}:
+        by_module: dict[str, list[Usage]] = defaultdict(list)
+        for symbol, uses in by_symbol.items():
+            by_module[symbol.module[0]] += uses
+        result.unlisted = python(by_module, known, project.root, project.ignore)
     result.only(upgrade)
     return result
 
@@ -317,13 +342,16 @@ def compare(
         )
         owners = [r for r in possible if r.owns(symbol)]
         # Most calls cannot be judged for sure; their names are counted already.
-        if owners and not is_call(symbol) and not all(u.guarded for u in usages):
+        if owners and not is_quiet(symbol) and not all(u.guarded for u in usages):
             result.names += 1
             if not hits and (name := _unsure(owners, symbol)):
                 unsure[symbol] = name
         # Two distributions can share a namespace; then we cannot tell who is at fault.
         if len(hits) == 1 and sources == 1 and not _is_shared(symbol, possible, hits[0].package):
             result.findings.append(hits[0])
+        elif not hits and len(owners) == 1:
+            _note_deprecated(owners[0], symbol, usages, result, ignore)
+    result.deprecated.sort(key=lambda d: (d.package, str(d.symbol)))
     result.unsure = _first_unsure(unsure, ignore)
     if between:
         for releases in ready:
@@ -338,6 +366,27 @@ def compare(
     result.findings.sort(key=lambda f: (f.package, f.kind, str(f.symbol)))
     result.checked.sort()
     result.skipped.sort()
+
+
+def _note_deprecated(
+    releases: Releases, symbol: Any, usages: list[Usage], result: Result, ignore: set[str]
+) -> None:
+    newest = releases.versions[-1]
+    package = releases.package(newest)
+    ask = getattr(package, "deprecated", None)
+    if ask is None or symbol.keyword or package.state(symbol) is not State.EXISTS:
+        return
+    note = ask(symbol)
+    names = {".".join(symbol.path[:i]) for i in range(1, len(symbol.path) + 1)}
+    if note is None or ignore & {str(symbol), *names}:
+        return
+    guarded = {u.path for u in usages if u.guarded}
+    usages = [u for u in usages if u.path not in guarded]
+    known = [d for d in result.deprecated if str(d.symbol) == str(symbol)]
+    if known:
+        known[0].usages = sorted({*known[0].usages, *usages}, key=_position)
+    elif usages:
+        result.deprecated.append(Deprecated(releases.name, newest, symbol, note, usages))
 
 
 def _is_shared(symbol: Any, possible: list[Releases], package: str) -> bool:
@@ -482,6 +531,11 @@ def _compare(releases: Releases, symbol: Any, usages: list[Usage]) -> Finding | 
 
 def is_call(symbol: Any) -> bool:
     return isinstance(symbol.keyword, Call)
+
+
+def is_quiet(symbol: Any) -> bool:
+    """Whether it is only reported if it is certain, as it often is not."""
+    return is_call(symbol) or bool(getattr(symbol, "member", None) and hasattr(symbol, "specifier"))
 
 
 def _reason(releases: Releases, version: Any, symbol: Any) -> str:

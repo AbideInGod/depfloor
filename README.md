@@ -12,6 +12,8 @@
   <a href="#quick-start">Quick start</a> &middot;
   <a href="#example">Example</a> &middot;
   <a href="#upgrade">Before an upgrade</a> &middot;
+  <a href="#diff">Compare versions</a> &middot;
+  <a href="#test">Run tests</a> &middot;
   <a href="#why">Why not just…</a> &middot;
   <a href="#javascript">JavaScript</a> &middot;
   <a href="#php">PHP</a> &middot;
@@ -86,6 +88,36 @@ httpx 0.24.0 -&gt; 0.29.0: 1 problem
 <pre><code class="language-text">$ uvx depfloor@latest when httpx "httpx.get(proxy)"
 httpx.get(proxy=) was added in 0.26.0 (0.25.2 does not have it); httpx 0.29.0 has it [PyPI]
 </code></pre>
+<a name="warnings"></a><h2>Warnings: what may break later</h2>
+<p>Some things work today, but not for long. depfloor lists them as warnings:</p>
+<ul>
+<li><strong>Deprecated names</strong> that you use: what the newest release of a Python, npm or Java package says will go away, with its advice.</li>
+<li><strong>Packages that you import, but do not list.</strong> They are only there because another package needs them, and vanish when it no longer does. This is for Python and npm.</li>
+</ul>
+<pre><code class="language-text">warning: urllib3 is imported, but not in the list of dependencies
+    httpie/client.py:12:8
+</code></pre>
+<p>Warnings do not make the check fail, unless you add <code>--strict</code>.</p>
+<a name="diff"></a><h2>Compare two versions of a package</h2>
+<p><code>depfloor diff</code> lists what a Python, npm, Rust or Java package removed, changed and added between two versions:</p>
+<pre><code class="language-text">$ uvx depfloor@latest diff click 8.1.7 8.2.0
+click: 8.1.7 compared with 8.2.0 [PyPI]
+
+Changed, so that calls that worked fail (9):
+  click.Argument.make_metavar: now requires `ctx`
+  click.CommandCollection.add_source: no longer takes `multi_cmd`
+  ...
+</code></pre>
+<p>Do you publish a library? Without a package name, it compares your code with your last release and tells you which version number the next one needs. It exits with 1 if something breaks and the number in your project does not say so. <code>--against-git v1.2.0</code> compares with a tag instead. This works for Python and Rust projects, and for JavaScript once the files that you publish are built.</p>
+<pre><code class="language-bash">uvx depfloor@latest diff
+</code></pre>
+<p>It compares names, the parameters of Python functions, and the types in Java methods. It does not compare parameters in JavaScript and Rust, types that only exist in TypeScript, or behavior. It counts what it cannot judge, and lists it with <code>-v</code>. <code>--format markdown</code> is for release notes.</p>
+<a name="test"></a><h2>Run your tests with the oldest and newest versions</h2>
+<p>For Python projects, <code>depfloor test</code> installs your project twice, with the oldest versions of its dependencies that it allows and with the newest, and runs your tests in both. Your own environment and lock file stay as they are.</p>
+<pre><code class="language-bash">uvx depfloor@latest test
+uvx depfloor@latest test --python 3.10 --python 3.14 --at django==4.2 -- pytest -x
+</code></pre>
+<p>This is the only command that installs and runs code: that of your project, its tests and its dependencies. It needs uv.</p>
 <a name="why"></a><h2>Why not just…</h2>
 <table>
 <thead>
@@ -97,7 +129,7 @@ httpx.get(proxy=) was added in 0.26.0 (0.25.2 does not have it); httpx 0.29.0 ha
 <tbody>
 <tr>
 <td><strong>Run the tests on the oldest versions?</strong></td>
-<td>Do that if you can, for example with <code>uv run --resolution lowest-direct pytest</code>. It also finds changes in behavior, which depfloor does not. But the tests must reach the line that breaks, and the old releases must still install.</td>
+<td>Do that if you can, for example with <a href="#test"><code>depfloor test</code></a>. It also finds changes in behavior, which depfloor does not. But the tests must reach the line that breaks, and the old releases must still install.</td>
 </tr>
 <tr>
 <td><strong>Ask an AI?</strong></td>
@@ -141,13 +173,14 @@ httpx.get(proxy=) was added in 0.26.0 (0.25.2 does not have it); httpx 0.29.0 ha
 </tr>
 </tbody>
 </table>
-<p>depfloor downloads and reads the source of both releases. It never installs, imports, or runs your project or its dependencies.</p>
+<p>depfloor downloads and reads the source of both releases. It never installs, imports, or runs your project or its dependencies, unless you ask it to with <a href="#test"><code>depfloor test</code></a>.</p>
 <a name="javascript"></a><h2>JavaScript and TypeScript</h2>
 <p>In a directory with a <code>package.json</code>, depfloor checks what you import from npm packages: the packages' files and the names they export. For example, a library that uses hooks but declares <code>"react": "^16.0.0"</code> gets this:</p>
 <pre><code class="language-text">react.useState does not exist in react 16.0.0, which `^16.0.0` allows; added in 16.8.0 or earlier
     src/state.ts:2:16
 </code></pre>
 <p>It also checks the options in calls such as <code>lib.connect({ timeout: 5 })</code>, if it can prove which ones the function reads. Often it cannot, and then it lists them as names that it is not sure about.</p>
+<p>If a package comes with type declarations, depfloor checks methods, too: after <code>const client = new Client()</code>, it knows what <code>client.send()</code> is. It only reports a method that no file of the older or newer version mentions.</p>
 <p>It reads <code>dependencies</code>, <code>peerDependencies</code> and <code>optionalDependencies</code>. In a monorepo, run it in the directory of each package, or once with <code>--all</code>. Use <code>--language</code> if a directory has both kinds of projects.</p>
 <a name="php"></a><h2>PHP</h2>
 <p>In a directory with a <code>composer.json</code>, depfloor checks the classes, functions, class constants, static methods and named arguments you use from Composer packages. The example in <code>examples/php</code> declares <code>"monolog/monolog": "^2.0"</code>:</p>
@@ -217,17 +250,21 @@ guard the use, or raise the bound with `uvx depfloor@latest --fix`. Exit code 2 
 <a name="configuration"></a><h2>Configuration</h2>
 <details>
 <summary><strong>Set up GitHub Actions</strong></summary>
-<p>Add these steps to a workflow job to see findings on pull requests.</p>
+<p>This writes a workflow that checks each pull request, and once a week whether new releases break anything:</p>
+<pre><code class="language-bash">uvx depfloor@latest init
+</code></pre>
+<p>Add <code>--tests</code> to run your tests with the oldest and newest versions, <code>--diff</code> to compare your library with its last release, and <code>--updates</code> to get pull requests with new versions from GitHub's Dependabot. It never overwrites a file.</p>
+<p>Or add these steps to a workflow of your own:</p>
 <pre><code class="language-yaml">- uses: actions/checkout@v7
-- uses: AbideInGod/depfloor@v0.8.0
+- uses: AbideInGod/depfloor@v0.9.0
 </code></pre>
 <p>If the project is in another directory, or has several languages, say so:</p>
-<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.8.0
+<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.9.0
   with:
     path: web
     language: javascript
 </code></pre>
-<p>With <code>all: true</code>, it checks every project in the repository.</p>
+<p>With <code>all: true</code>, it checks every project in the repository. With <code>upgrade: true</code>, it reports what breaks with the newest versions, with <code>strict: true</code>, it fails because of warnings, too, and with <code>diff: true</code>, it tells whether your version number is high enough for what changed.</p>
 <p>With <code>fix: true</code>, it opens a pull request that raises the lower bounds that are too low, and updates it if it is still open. Allow this under Settings, Actions, General, "Allow GitHub Actions to create and approve pull requests".</p>
 <pre><code class="language-yaml">on:
   schedule:
@@ -240,7 +277,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: AbideInGod/depfloor@v0.8.0
+      - uses: AbideInGod/depfloor@v0.9.0
         with:
           fix: true
 </code></pre>
@@ -256,7 +293,7 @@ uvx depfloor --baseline depfloor-baseline.json
 <summary><strong>Set up pre-commit</strong></summary>
 <p>Add this entry under <code>repos:</code> in <code>.pre-commit-config.yaml</code> to run depfloor with <a href="https://pre-commit.com">pre-commit</a>.</p>
 <pre><code class="language-yaml">- repo: https://github.com/AbideInGod/depfloor
-  rev: v0.8.0
+  rev: v0.9.0
   hooks:
     - id: depfloor
 </code></pre>
@@ -284,6 +321,18 @@ uvx depfloor --baseline depfloor-baseline.json
 <tr>
 <td><code>--language NAME</code></td>
 <td>Check <code>python</code>, <code>javascript</code>, <code>php</code>, <code>rust</code>, <code>go</code>, <code>java</code>, <code>csharp</code>, <code>lolcode</code>, <code>whitespace</code>, <code>intercal</code> or <code>piet</code>, if a directory has more than one.</td>
+</tr>
+<tr>
+<td><code>--guards</code></td>
+<td>Show code to paste that works with both the older and the newer versions, for Python and JavaScript. It changes no files.</td>
+</tr>
+<tr>
+<td><code>--strict</code></td>
+<td>Also fail because of warnings.</td>
+</tr>
+<tr>
+<td><code>--summary FILE</code></td>
+<td>Add a table in Markdown to a file. The GitHub action does this for the page of each run.</td>
 </tr>
 <tr>
 <td><code>--all</code></td>

@@ -147,6 +147,34 @@ function explain(f) {
   return text + why + (f.boundary_version ? `; removed in ${f.boundary_version}` : "");
 }
 
+/** What works today, but may not for long: the same sentences as in _warned in report.py. */
+function warnings(report) {
+  const list = (name) => (Array.isArray(report[name]) ? report[name] : []);
+  const old = list("deprecated").map((d) => ({
+    text: `${d.symbol} is deprecated in ${d.package} ${d.version}${d.note ? `: ${d.note}` : ""}`,
+    usages: d.usages,
+    deprecated: true,
+  }));
+  const unlisted = list("unlisted").map((u) => ({
+    text:
+      `${u.name} is imported, but not in the list of dependencies` +
+      (u.comes_with ? `; it is only there because ${u.comes_with} needs it` : ""),
+    usages: u.usages,
+    deprecated: false,
+  }));
+  return [...old, ...unlisted].filter((w) => Array.isArray(w.usages));
+}
+
+/** The comment that makes depfloor ignore a line, or undefined if it may break the code. */
+function ignoreComment(file, line) {
+  // The line may go on, or end inside of a text or another comment.
+  if (/\\\s*$|"""|\'\'\'|`|<<|\/\*/.test(line)) return undefined;
+  if (/\.(pyi?|rb)$/i.test(file)) return "  # depfloor: ignore";
+  return /\.([cm]?[jt]s|php|rs|go|java|kt|dart|cs)$/i.test(file)
+    ? " // depfloor: ignore"
+    : undefined;
+}
+
 /** The report, or undefined if the output is something else. */
 function readReport(stdout) {
   let report;
@@ -168,7 +196,9 @@ module.exports = {
   findProgram,
   findTool,
   hasProject,
+  ignoreComment,
   isFile,
   isInside,
   readReport,
+  warnings,
 };

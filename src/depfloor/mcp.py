@@ -12,6 +12,7 @@ import json
 from typing import Any, BinaryIO
 
 from . import __version__, cli
+from .diff import LANGUAGES as COMPARED
 from .history import LANGUAGES
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
@@ -90,6 +91,21 @@ TOOLS = [
         "package",
         "name",
     ),
+    _tool(
+        "compare_versions",
+        "Compare two versions of a package",
+        "List everything public that a package removed, changed (parameters) and added between "
+        "two versions. Use before writing or changing code for another version. "
+        f"For {', '.join(COMPARED)}.",
+        {
+            "package": {"type": "string", "description": "Such as httpx, react or tokio"},
+            "old": {"type": "string", "description": "The older version, such as 0.27.0"},
+            "new": {"type": "string", "description": "The newer one (default: the newest)"},
+            "language": LANGUAGE,
+        },
+        "package",
+        "old",
+    ),
 ]
 
 
@@ -120,6 +136,9 @@ def _arguments(name: str, given: dict[str, Any]) -> list[str]:
         return [*options, *(["--all"] if given.get("all") else []), "--", given["path"]]
     if name == "check_upgrade":
         return ["upgrade", *options, f"--path={given['path']}", "--", *packages]
+    if name == "compare_versions":
+        newer = [given["new"]] if given.get("new") else []
+        return ["diff", *options, "--", given["package"], given["old"], *newer]
     return ["when", *options, "--", given["package"], given["name"]]
 
 

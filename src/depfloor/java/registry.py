@@ -51,7 +51,24 @@ class MavenRegistry:
         current = MavenVersion.parse(dependency.version)
         if dependency.version.upper().endswith("SNAPSHOT"):
             raise ValueError(f"{dependency.version} is not a release")
-        group, _, artifact = dependency.name.partition(":")
+        listed = self._listed(dependency.name)
+        if dependency.version not in listed:
+            raise ValueError(f"version {dependency.version} is not in the registry")
+        self._current[dependency.name] = current
+        return upgrades(current, [v for v in listed if PART.fullmatch(v)], self.any_major)
+
+    def versions(self, name: str) -> list[MavenVersion]:
+        """All releases that can be ordered."""
+        found = []
+        for text in self._listed(name):
+            try:
+                found.append(MavenVersion.parse(text))
+            except ValueError:
+                continue
+        return sorted(v for v in found if PART.fullmatch(v.text))
+
+    def _listed(self, name: str) -> list[str]:
+        group, _, artifact = name.partition(":")
         url = f"{self._folder(group, artifact)}/maven-metadata.xml"
         try:
             root = parse_xml(get(url, MAX_XML)[0])
@@ -61,11 +78,7 @@ class MavenRegistry:
             raise
         except ValueError as exc:
             raise PackageIndexError(f"invalid answer from {url}: {exc}") from exc
-        listed = [v.text.strip() for v in root.all("versioning", "versions")]
-        if dependency.version not in listed:
-            raise ValueError(f"version {dependency.version} is not in the registry")
-        self._current[dependency.name] = current
-        return upgrades(current, [v for v in listed if PART.fullmatch(v)], self.any_major)
+        return [v.text.strip() for v in root.all("versioning", "versions")]
 
     def package(self, name: str, version: MavenVersion) -> JavaPackage:
         group, _, artifact = name.partition(":")

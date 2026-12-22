@@ -33,10 +33,36 @@ KNOWN = {
     "java/lang/AutoCloseable": {"close"},
     "java/io/Closeable": {"close"},
     "java/lang/Runnable": {"run"},
+    **dict.fromkeys(
+        (
+            "java/lang/Throwable",
+            "java/lang/Exception",
+            "java/lang/RuntimeException",
+            "java/lang/Error",
+            "java/io/IOException",
+            "java/lang/IllegalArgumentException",
+            "java/lang/IllegalStateException",
+            "java/lang/UnsupportedOperationException",
+        ),
+        OBJECT
+        | {
+            "getMessage",
+            "getLocalizedMessage",
+            "getCause",
+            "initCause",
+            "printStackTrace",
+            "fillInStackTrace",
+            "getStackTrace",
+            "setStackTrace",
+            "addSuppressed",
+            "getSuppressed",
+        },
+    ),
 }
 # Java had some of these, and some packages bring them for other versions.
 OF_JAVA = ("java.", "javax.", "jdk.", "sun.", "com.sun.", "org.w3c.", "org.xml.")
 MAX_ABOVE = 200
+NOT_PUBLIC = {"internal", "shaded", "shadow", "shade", "repackaged", "thirdparty", "META-INF"}
 MAX_SPELLINGS = 20  # files that would be the same class in source code
 MAX_SEARCHED = 2 * 1024 * 1024 * 1024  # bytes to look for names of Kotlin in
 PER_FILE = 500  # bytes that remembering a file takes, about
@@ -81,6 +107,46 @@ class JavaPackage:
             return State.UNKNOWN
         return found
 
+    def public(self) -> list[Name]:
+        """The classes and members that others can use, without what is for the package only."""
+        found = []
+        for name in self._names:
+            if any(part in NOT_PUBLIC or part.isdigit() for part in name.split(".")):
+                continue
+            if self._class(name) is not State.EXISTS:
+                continue
+            found.append(Name(name))
+            members = {
+                member
+                for file in self._names[name]
+                for item in self._read(file) or ()
+                for member, usable in item.members.items()
+                if usable and "$" not in member and member != "<clinit>"
+            }
+            found += [Name(name, member) for member in sorted(members)]
+        return found
+
+    def types(self, symbol: Name) -> dict[str, bool] | None:
+        """The types of a member, as in "(I)V", or None if some may be elsewhere."""
+        found: dict[str, bool] = {}
+        pending, seen = list(self._names.get(symbol.owner, ())), set[str]()
+        while pending:
+            current = pending.pop()
+            if current in seen or not current:
+                continue
+            if current in KNOWN and symbol.member not in KNOWN[current]:
+                continue
+            seen.add(current)
+            read = self._read(current) if current in self._files else None
+            if read is None or len(seen) > MAX_ABOVE:
+                return None
+            for item in read:
+                for kind, usable in item.types.get(symbol.member or "", {}).items():
+                    found[kind] = usable or found.get(kind, False)
+                if symbol.member != "<init>":  # Nobody inherits a constructor.
+                    pending += [item.parent, *item.interfaces]
+        return found
+
     def _is_kotlin(self, name: str) -> bool:
         return any(
             data is None or b"Lkotlin/Metadata;" in data
@@ -114,6 +180,29 @@ class JavaPackage:
         while (package := package.rpartition(".")[0]) and package.rpartition(".")[2][:1].isupper():
             pass  # Up to the package that the class is in.
         return self.elsewhere(f"{package}.*")
+
+    def own_types(self, symbol: Name) -> set[str]:
+        """The types of a member in the class itself."""
+        read = [self._read(f) or [] for f in self._names.get(symbol.owner, ()) if f in self._files]
+        every = (item.types.get(symbol.member or "", {}) for items in read for item in items)
+        return {kind for types in every for kind, usable in types.items() if usable}
+
+    def deprecated(self, symbol: Name) -> str | None:
+        """An empty note if it is, as class files do not say more."""
+        path = f"{symbol.owner}.{symbol.member}" if symbol.member else symbol.owner
+        files = self._names.get(path) or self._names.get(symbol.owner, set())
+        read = [self._read(file) for file in files if file in self._files]
+        items = [item for found in read for item in found or ()]
+        if not items or None in read or self.state(symbol) is not State.EXISTS:
+            return None
+        if path not in self._names:
+            every = self.types(symbol)  # also those of the classes above
+            if every is None or {k for k, usable in every.items() if usable} != (
+                self.own_types(symbol)
+            ):
+                return None
+            return "" if all(i.deprecated.get(symbol.member or "") for i in items) else None
+        return "" if all(item.is_deprecated for item in items) else None
 
     def _state(self, symbol: Name) -> State:
         found = self._class(symbol.owner)

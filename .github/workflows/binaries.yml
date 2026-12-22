@@ -20,7 +20,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             name: depfloor-linux-x64
-          - os: macos-15
+          - os: macos-latest
             name: depfloor-macos-arm64
           - os: windows-2025
             name: depfloor-windows-x64.exe
@@ -65,7 +65,8 @@ jobs:
 
   attach:
     needs: build
-    if: github.ref_type == 'tag'
+    # If one system has no program, people with the others still get theirs.
+    if: ${{ always() && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # to attach files to the release

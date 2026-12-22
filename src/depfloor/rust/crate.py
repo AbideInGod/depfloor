@@ -20,6 +20,7 @@ Path = tuple[str, ...]
 MAX_DEPTH = 3  # crates that pass on names of other crates
 MAX_STEPS = 5_000
 MAX_NESTED = 50
+MAX_PATH = 8  # names in the path of what is listed
 MAX_MACROS = 10  # calls of macros inside of each other
 MAX_STATEMENTS = 1_000_000  # in a crate
 MAX_WORDS = 2_000_000
@@ -153,6 +154,7 @@ class Item:
     module: Module | None = None  # if it is a module
     target: Path = ()  # if it is imported
     members: set[str] = field(default_factory=set)  # variants, or methods of a trait
+    hidden: bool = False  # from the documentation: not meant for others
 
 
 @dataclass
@@ -233,6 +235,9 @@ class Crate:
         self.macro_depth = 0
         self.statements = 0
         self.members: dict[str, set[str]] = defaultdict(set)  # of types, from impl blocks
+        self.public_members: dict[str, set[str]] = defaultdict(set)  # without those of traits
+        self.private_members: dict[str, set[str]] = defaultdict(set)
+        self.trait_members: dict[str, set[str]] = defaultdict(set)
         self.dependencies = self._dependencies()
         self._steps = 0
         library = self.manifest.get("lib")
@@ -341,6 +346,117 @@ class Crate:
             return self._state(symbol.path[1:], 0)
         except (TooComplexError, RecursionError):
             return State.UNKNOWN
+
+    @property
+    def is_open(self) -> bool:
+        """Whether the crate may offer more than what was read."""
+        return self.unsure or self.root.dynamic or self._passes_on_others()
+
+    def _passes_on_others(self) -> bool:
+        """Whether a public module has ``pub use other_crate::*``."""
+        waiting, seen = [self.root], set[int]()
+        while waiting and len(seen) < MAX_STEPS:
+            module = waiting.pop()
+            if id(module) in seen:
+                continue
+            seen.add(id(module))
+            for target, is_public in module.globs:
+                self._steps = 0
+                try:
+                    found = self._resolve(module, target, 0) if is_public else None
+                except (TooComplexError, RecursionError):
+                    return True
+                if isinstance(found, Foreign) and found.path[:1] not in {(s,) for s in STANDARD}:
+                    return True
+                if isinstance(found, Module):
+                    waiting.append(found)
+            for name, items in module.items.items():
+                if any(i.public and not i.hidden for i in items):
+                    self._steps = 0
+                    try:
+                        inner = self._lookup(module, name, True, 0, set())[1]
+                    except (TooComplexError, RecursionError):
+                        continue
+                    if isinstance(inner, Module):
+                        waiting.append(inner)
+        return False
+
+    def is_private_now(self, symbol: RustSymbol) -> bool:
+        """Whether a function of a type is there, but only for the crate itself."""
+        *above, name = symbol.path[1:]
+        self._steps = 0
+        try:
+            owner = self._resolve(self.root, ("crate", *above), 0) if above else None
+        except (TooComplexError, RecursionError):
+            return False
+        return (
+            isinstance(owner, Definition)
+            and owner.name not in self.made
+            and name in self.private_members[owner.name]
+            and name not in self.public_members[owner.name]
+            and name not in self.trait_members[owner.name]
+            and name not in owner.item.members
+        )
+
+    def public(self, crate: str) -> list[tuple[RustSymbol, int]]:
+        """What others can use, each with a number that is the same for the same thing."""
+        found: list[tuple[RustSymbol, int]] = []
+        waiting: list[tuple[Module, Path]] = [(self.root, (crate,))]
+        seen: set[tuple[int, Path]] = set()
+        while waiting and len(seen) < MAX_STEPS:
+            module, path = waiting.pop()
+            # A module may be in itself by another name.
+            if (id(module), path) in seen or len(path) > MAX_PATH:
+                continue
+            seen.add((id(module), path))
+            for name, items in self._visible(module, set()).items():
+                if name[:1] == "_" or any(i.hidden for i in items):
+                    continue
+                self._steps = 0
+                try:
+                    entity = self._lookup(module, name, True, 0, set())[1]
+                except (TooComplexError, RecursionError):
+                    continue
+                symbol = RustSymbol((*path, name))
+                if isinstance(entity, Module):
+                    if entity.path[:1] != () and entity.path == module.path[: len(entity.path)]:
+                        continue
+                    waiting.append((entity, symbol.path))
+                    found.append((symbol, id(entity)))
+                elif isinstance(entity, Definition):
+                    if entity.item.hidden:
+                        continue
+                    found.append((symbol, id(entity.item)))
+                    members = entity.item.members | self.public_members[entity.name]
+                    found += [
+                        (RustSymbol((*symbol.path, m)), hash((id(entity.item), m)))
+                        for m in sorted(members)
+                        if m[:1] != "_"
+                    ]
+                else:
+                    found.append((symbol, id(items[0])))
+        return found
+
+    def _visible(self, module: Module, seen: set[int]) -> dict[str, list[Item]]:
+        """The public items of a module, with those of its public globs."""
+        if id(module) in seen:
+            return {}
+        seen.add(id(module))
+        found: dict[str, list[Item]] = {}
+        for target, is_public in module.globs:
+            if not is_public:
+                continue
+            self._steps = 0
+            try:
+                entity = self._resolve(module, target, 0)
+            except (TooComplexError, RecursionError):
+                continue
+            if isinstance(entity, Module):
+                found |= self._visible(entity, seen)
+        for name, items in module.items.items():
+            if public := [i for i in items if i.public]:
+                found[name] = public
+        return found
 
     def _state(self, path: Path, depth: int) -> State:
         state = self._find(path, depth)
@@ -521,6 +637,7 @@ class _Statement:
         self.is_exported = False  # with #[macro_export]
         self.has_paths = False  # The path depends on the platform.
         self.is_outside = False  # changed by an attribute of another crate
+        self.is_hidden = False  # with #[doc(hidden)]
         self.derives: set[str] = set()
         self.path: str | None = None
 
@@ -540,6 +657,7 @@ class _Statement:
             end = self.crate.add_module(
                 self.module, name, public, self.tokens, self.index + 2, self.path
             )
+            self.module.items[name][-1].hidden = self.is_hidden
             added = self.module.items[name][-1].module
             if added and (self.has_paths or self.is_outside):
                 added.dynamic = True
@@ -550,7 +668,9 @@ class _Statement:
                 if name == "*":
                     self.module.globs.append((path, public))
                 else:
-                    self.module.items[name].append(Item("use", public, target=path))
+                    self.module.items[name].append(
+                        Item("use", public, target=path, hidden=self.is_hidden)
+                    )
             return end + 1
         if text == "extern" and self._text(1) == "crate":
             name = self._text(4) if self._text(3) == "as" else self._text(2)
@@ -561,7 +681,7 @@ class _Statement:
         if text == "macro_rules" and self._text(1) == "!":
             name = self._text(2)
             if self.is_exported:
-                self.crate.root.items[name].append(Item("macro", True))
+                self.crate.root.items[name].append(Item("macro", True, hidden=self.is_hidden))
             else:
                 self.crate.private_macros.add(name)
             self.module.items[name].append(Item("macro", False))
@@ -589,7 +709,7 @@ class _Statement:
         kind = self._text()
         if kind in KINDS:
             name = self._text(2) if self._text(1) == "mut" else self._text(1)
-            item = Item(kind, public)
+            item = Item(kind, public, hidden=self.is_hidden)
             self.module.items[name].append(item)
             self.crate.traits[name] |= self.derives
             if self.crate.macro_depth or self.is_outside:
@@ -664,6 +784,8 @@ class _Statement:
         name = names[0] if names else ""
         if name == "cfg" and [t.text for t in inside[1:4]] == ["(", "test", ")"]:
             self.is_test = True
+        elif name == "doc" and names[1:] == ["hidden"]:
+            self.is_hidden = True
         elif name == "macro_export":
             self.is_exported = True
         elif name == "path" and inside[-1].kind == "string":
@@ -761,6 +883,30 @@ class _Statement:
                 index = closing(self.tokens, index)
             index += 1
 
+    def _public_functions(self, brace: int, last: int, hidden: bool = False) -> Iterator[str]:
+        """The names of what is ``pub`` in a block, with or without what is hidden."""
+        index = brace + 1
+        start = index  # of the current item, with its attributes
+        while index < last:
+            token = self.tokens[index]
+            if token.text in ("fn", "const", "type") and self.tokens[index + 1].kind == "name":
+                name = self.tokens[index + 1].text
+                before = [t.text for t in self.tokens[start:index]]
+                at = len(before) - 1
+                while at >= 0 and before[at] in {*QUALIFIERS, "const"}:
+                    at -= 1
+                if name not in ("fn", "unsafe", "async", "extern") and at >= 0:
+                    text = " ".join(before)
+                    if before[at] == "pub" and (hidden or "doc ( hidden )" not in text):
+                        yield name
+            elif token.kind == "sign" and token.text in "([{":
+                index = closing(self.tokens, index)
+                if token.text == "{":
+                    start = index + 1
+            elif token.text == ";":
+                start = index + 1
+            index += 1
+
     def _implementation(self) -> int:
         end = self._skip(self.index)
         last = end - 1
@@ -794,6 +940,11 @@ class _Statement:
             index += 1
         if trait:
             self.crate.traits[name].add(trait)
+            self.crate.trait_members[name].update(self._functions(last))
+        else:
+            self.crate.public_members[name].update(self._public_functions(brace, last))
+            private = set(self._functions(last)) - set(self._public_functions(brace, last, True))
+            self.crate.private_members[name].update(private)
         return end
 
     def _supertraits(self, index: int, end: int) -> Iterator[str]:

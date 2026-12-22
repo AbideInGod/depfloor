@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from . import __version__, intercal, lolcode, piet, report, whitespace
+from . import diff as compare_versions
 from .baseline import hide_known
 from .baseline import load as load_baseline
 from .baseline import save as save_baseline
@@ -64,6 +65,10 @@ examples:
 other commands (each has its own --help):
   depfloor upgrade pydantic      what breaks if you upgrade a dependency
   depfloor when react useState   in which release something was added
+  depfloor diff httpx 0.27 0.28  everything that changed between two versions
+  depfloor diff                  what changed in your package since its last release
+  depfloor test                  run your tests with the oldest and newest versions
+  depfloor init                  set up the checks on GitHub
   depfloor mcp                   serve these to AI assistants (MCP)
 
 exit codes:
@@ -131,6 +136,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--save-baseline", type=Path, metavar="FILE", help="write what is known now to a file"
     )
+    parser.add_argument(
+        "--guards",
+        action="store_true",
+        help="show code to paste that works with the older versions, too",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="warnings, such as about deprecated names, are problems, too",
+    )
+    parser.add_argument(
+        "--summary", type=Path, metavar="FILE", help="also add a table in Markdown to this file"
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="list everything checked")
     parser.add_argument("--version", action="version", version=f"depfloor {__version__}")
     parser.set_defaults(command="check", packages=[])
@@ -140,6 +158,8 @@ def main(argv: list[str] | None = None) -> int:
         args.command = words[0]
     else:
         args = parser.parse_args(words)
+    if args.all and args.packages:
+        parser.error("--all is for every dependency; name no packages")
     if args.fix and args.no_locate:
         parser.error("--fix needs to know the releases that --no-locate does not search for")
 
@@ -152,7 +172,8 @@ def main(argv: list[str] | None = None) -> int:
             from .mcp import serve
 
             return serve(sys.stdin.buffer, sys.stdout.buffer)
-        return _when(args) if args.command == "when" else _run(args)
+        run = {"when": _when, "diff": _diff, "test": _test, "init": _init}.get(args.command, _run)
+        return run(args)
     except ProjectError as exc:
         print(report.printable(f"depfloor: {exc}"), file=sys.stderr)
     except Exception as exc:
@@ -176,8 +197,13 @@ def _upgrade_parser() -> argparse.ArgumentParser:
         help="what to upgrade, such as pydantic or react@19 (default: every dependency)",
     )
     parser.add_argument("--path", type=Path, help="the project's directory (default: this one)")
+    parser.add_argument(
+        "--all", action="store_true", help="every project in the directory and below it"
+    )
     _add_common(parser, PACKAGED)
     parser.add_argument("--no-locate", action="store_true", help="fewer downloads")
+    parser.add_argument("--strict", action="store_true", help="warnings are problems, too")
+    parser.add_argument("--summary", type=Path, metavar="FILE", help="also add a table to a file")
     parser.add_argument("-v", "--verbose", action="store_true", help="list everything checked")
     return parser
 
@@ -209,7 +235,180 @@ def _mcp_parser() -> argparse.ArgumentParser:
     )
 
 
-COMMANDS = {"upgrade": _upgrade_parser, "when": _when_parser, "mcp": _mcp_parser}
+def _diff_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor diff",
+        description="List what a package removed, changed and added between two versions, by "
+        "reading both. Without a package, compare the project in this directory with its last "
+        "release, and say which version number its next one needs. "
+        f"For {', '.join(compare_versions.LANGUAGES)}.",
+    )
+    parser.add_argument("package", nargs="?", help="such as httpx or react (default: this project)")
+    parser.add_argument("old", nargs="?", help="the older version, such as 0.27.0")
+    parser.add_argument("new", nargs="?", help="the newer version (default: the newest)")
+    parser.add_argument("--path", type=Path, help="the project's directory (default: this one)")
+    parser.add_argument("--against", metavar="VERSION", help="another release of the project")
+    parser.add_argument(
+        "--against-git", metavar="TAG", help="a tag, branch or commit of git, not a release"
+    )
+    keep = argparse.SUPPRESS
+    parser.add_argument("--format", choices=["text", "json", "markdown"], default=keep)
+    parser.add_argument("--language", choices=compare_versions.LANGUAGES, default=keep)
+    parser.add_argument("--index-url", default=keep, help="another index or registry")
+    parser.add_argument("-v", "--verbose", action="store_true", help="show long lists in full")
+    return parser
+
+
+def _test_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor test",
+        description="Install a Python project in new environments, with the oldest versions of "
+        "its dependencies that it allows and with the newest, and run its tests in each. "
+        "Needs uv. Unlike the other commands, this runs code: that of the project, of its tests "
+        "and of its dependencies.",
+        epilog="example: depfloor test --python 3.10 --python 3.14 -- pytest -x",
+    )
+    parser.add_argument("--path", type=Path, help="the project's directory (default: this one)")
+    parser.add_argument(
+        "--python", action="append", default=[], metavar="VERSION", help="can be repeated"
+    )
+    parser.add_argument(
+        "--at", action="append", default=[], metavar="NAME==VERSION",
+        help="also try the newest versions with this one; can be repeated",
+    )  # fmt: skip
+    parser.add_argument(
+        "--with", action="append", default=[], dest="extra_packages", metavar="NAME",
+        help="what the tests need besides; can be repeated",
+    )  # fmt: skip
+    parser.add_argument(
+        "--group", action="append", default=[], metavar="NAME",
+        help="a dependency group or extra that the tests need (default: test, tests or dev)",
+    )  # fmt: skip
+    parser.add_argument("--only", choices=["oldest", "newest"], help="leave out the other")
+    parser.add_argument("test_command", nargs="*", metavar="COMMAND", help="default: pytest")
+    return parser
+
+
+def _init_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="depfloor init",
+        description="Write a workflow for GitHub Actions that checks each pull request, and once "
+        "a week whether new releases break anything. Never overwrites a file.",
+    )
+    parser.add_argument("--path", type=Path, help="the project's directory (default: this one)")
+    parser.add_argument(
+        "--tests",
+        action="store_true",
+        help="also run the tests, with the oldest and the newest",
+    )
+    parser.add_argument(
+        "--diff", action="store_true", help="also compare a library with its last release"
+    )
+    parser.add_argument(
+        "--updates", action="store_true",
+        help="also let GitHub's Dependabot open pull requests with new versions",
+    )  # fmt: skip
+    return parser
+
+
+COMMANDS = {
+    "upgrade": _upgrade_parser,
+    "when": _when_parser,
+    "diff": _diff_parser,
+    "test": _test_parser,
+    "init": _init_parser,
+    "mcp": _mcp_parser,
+}
+
+
+def _diff(args: argparse.Namespace) -> int:
+    root = (args.path or Path()).resolve()
+    url, against, tag = args.index_url, args.against, args.against_git
+    if args.package is None:
+        if against and tag:
+            raise ProjectError("use --against or --against-git, not both")
+        if args.language == "auto":
+            _require_project(root)
+        language = _language(root) if args.language == "auto" else args.language
+        result = compare_versions.own(root, language, against, tag, url)
+    else:
+        if args.old is None:
+            raise ProjectError(f"which version? for example: depfloor diff {args.package} 1.0.0")
+        if against or tag:
+            raise ProjectError("--against and --against-git are for a project, not a package")
+        result = _diff_of(args)
+    show = {"json": report.diff_as_json, "markdown": report.diff_as_markdown}.get(args.format)
+    print(show(result) if show else report.diff(result, args.verbose))
+    if result.breaks:
+        return 0 if result.is_own and result.is_announced else 1
+    # Never let a comparison of nothing look like a pass.
+    return 2 if result.is_empty or result.is_open else 0
+
+
+def _diff_of(args: argparse.Namespace) -> compare_versions.Diff:
+    languages = [args.language]
+    if args.language == "auto":
+        here = Path.cwd()
+        found = _language(here) if _has_project(here) else "python"
+        languages = list(dict.fromkeys((found, "python", "javascript")))
+        if args.package.startswith("@"):
+            languages = ["javascript"]
+        elif ":" in args.package:
+            languages = ["java"]
+    problem = None
+    for language in languages:
+        if language not in compare_versions.LANGUAGES:
+            continue
+        try:
+            return compare_versions.between(
+                args.package, args.old, args.new, language, args.index_url
+            )
+        except ProjectError as exc:
+            # Another registry may have a package of this name, too.
+            problem = problem or exc
+            if not str(exc).startswith("HTTP 404") and "there is no release" not in str(exc):
+                raise
+    raise problem or ProjectError("no registry to ask")
+
+
+def _test(args: argparse.Namespace) -> int:
+    from . import suite
+
+    root = (args.path or Path()).resolve()
+    _require_project(root)
+    language = _language(root)
+    if language != "python":
+        hint = "; try: cargo +nightly test -Z direct-minimal-versions" if language == "rust" else ""
+        raise ProjectError(f"this only runs the tests of Python projects, not of {language}{hint}")
+    runs = suite.run(
+        root,
+        args.test_command or ["pytest"],
+        args.python,
+        args.at,
+        args.extra_packages,
+        args.group,
+        args.only,
+    )
+    print(report.runs(runs))
+    if any(run.outcome == "failed" for run in runs):
+        return 1
+    return 2 if any(run.outcome != "passed" for run in runs) else 0
+
+
+def _init(args: argparse.Namespace) -> int:
+    from . import workflows
+
+    root = (args.path or Path()).resolve()
+    projects = [(folder.relative_to(root).as_posix(), name) for folder, name in find_projects(root)]
+    if not projects:
+        raise ProjectError(f"found no project in {root} or below")
+    written = list(workflows.write(root, projects, args.tests, args.diff, args.updates))
+    for file, is_new in written:
+        shown = file.relative_to(root).as_posix()
+        print(report.printable(f"wrote {shown}" if is_new else f"{shown} is there already: kept"))
+    if any(is_new for _, is_new in written):
+        print("Commit and push it. GitHub then checks each pull request, and once a week.")
+    return 0
 
 
 def _when(args: argparse.Namespace) -> int:
@@ -500,8 +699,18 @@ def _run(args: argparse.Namespace) -> int:
         here = Path.cwd().resolve()
         print(report.github(result, here if base.is_relative_to(here) else base))
     else:
-        print(report.text(result, base, args.verbose))
-    return _exit_code(result)
+        print(report.text(result, base, args.verbose, args.guards))
+    if args.summary:
+        _add_summary(args.summary, report.summary(result, base))
+    return _exit_code(result, args.strict)
+
+
+def _add_summary(file: Path, text: str) -> None:
+    try:
+        with file.open("a", encoding="utf-8", newline="\n") as target:
+            target.write(text + "\n")
+    except OSError as exc:
+        raise ProjectError(f"cannot write {file.name}: {exc.strerror or exc}") from exc
 
 
 def _check_and_fix(root: Path, language: str, args: argparse.Namespace, base: Path) -> Result:
@@ -516,8 +725,8 @@ def _check_and_fix(root: Path, language: str, args: argparse.Namespace, base: Pa
     return result
 
 
-def _exit_code(result: Result) -> int:
-    if result.findings:
+def _exit_code(result: Result, strict: bool = False) -> int:
+    if result.findings or (strict and (result.deprecated or result.unlisted)):
         return 1
     # Never let a run that checked nothing look like a pass.
     return 2 if _is_incomplete(result) else 0
@@ -564,13 +773,16 @@ def _run_all(root: Path, args: argparse.Namespace) -> int:
         results.append(result)
         if args.baseline:
             hide_known(result, known, args.baseline.parent)
-        codes.append(_exit_code(result))
+        codes.append(_exit_code(result, args.strict))
+        if args.summary:
+            _add_summary(args.summary, report.summary(result, root, title))
         entries.append({"path": name, "language": language, **report.as_dict(result, root)})
         if args.format == "github":
             print(report.github(result, base))
         elif args.format == "text" and not args.save_baseline:
             print(
-                report.printable(f"== {title}") + f"\n{report.text(result, root, args.verbose)}\n"
+                report.printable(f"== {title}")
+                + f"\n{report.text(result, root, args.verbose, args.guards)}\n"
             )
     if not codes:
         raise ProjectError(f"found nothing to check in {root} and below")
