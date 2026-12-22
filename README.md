@@ -166,7 +166,9 @@ httpx.get(proxy=) was added in 0.26.0 (0.25.2 does not have it); httpx 0.29.0 ha
 <li><strong>Java:</strong> imported classes and their static members, for direct dependencies from Maven Central in <code>pom.xml</code>, <code>build.gradle</code>, <code>build.gradle.kts</code> and <code>libs.versions.toml</code>. In projects with modules, run it in the directory of each module. Dependencies that a Gradle build only computes are skipped.</li>
 <li><strong>C#:</strong> types and their static members, from NuGet packages. Run it on a <code>.csproj</code> file, or in a directory that has one.</li>
 </ul>
-<p>It does not check methods of objects such as <code>x.method()</code>, signatures, or private packages. It does not read Go tests and dot imports, Kotlin code, or profiles of Maven. <code>--fix</code> and <code>--between</code> do not apply.</p>
+<p>It does not check methods of objects such as <code>x.method()</code>, signatures, or private packages. It does not read Go tests and dot imports, or profiles of Maven. <code>--fix</code> and <code>--between</code> do not apply.</p>
+<p>In Kotlin code, depfloor checks the classes that a file imports, and the static members of those written in Java. It does not check imported functions and properties, or members of Kotlin classes.</p>
+<p>Downloads are compared with the hashes that Go's checksum database, Maven Central and NuGet publish; <a href="https://github.com/AbideInGod/depfloor/blob/main/SECURITY.md">SECURITY.md</a> says what happens with other registries.</p>
 <details>
 <summary>And LOLCODE, Whitespace, INTERCAL and Piet</summary>
 <p>CAN HAS CHECK? depfloor tells you if a program uses something that is newer than the version it says <code>HAI</code> to.</p>

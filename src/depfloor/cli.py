@@ -6,6 +6,7 @@ import argparse
 import io
 import json
 import sys
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -73,6 +74,8 @@ JAVA = ("pom.xml", "build.gradle", "build.gradle.kts")
 
 
 def main(argv: list[str] | None = None) -> int:
+    # What is read from an archive has a limit, so Python need not warn about each file.
+    warnings.filterwarnings("ignore", "Overlapped entries", UserWarning)
     parser = argparse.ArgumentParser(
         prog="depfloor",
         description="Check that your code works at both ends of its declared dependency ranges, "

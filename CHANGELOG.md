@@ -7,7 +7,10 @@
 - `depfloor when PACKAGE NAME` tells in which release something was added or removed.
 - In Python, finds calls that a function no longer accepts, or does not accept yet: too many
   positional arguments, or a missing one that is required.
-- `--all` checks every project below a directory, in every language.
+- Checks the classes that Kotlin code imports.
+- A website with a playground that runs depfloor in the browser, a guide, and the releases
+  that added well-known names.
+- `--all` checks every project with packages below a directory.
 - `--baseline` only reports what is new since `--save-baseline`.
 - `depfloor mcp` serves these to AI assistants, and there is a plugin for Claude Code.
 - The GitHub action has the inputs `all`, `baseline` and `fix`, which opens a pull request that
