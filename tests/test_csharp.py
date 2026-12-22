@@ -1,7 +1,10 @@
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -1008,6 +1011,66 @@ def test_the_cache_depends_on_the_registry(monkeypatch, tmp_path):
         registry._services = "https://same.example/", ""
         registry.fetch("Lib", NugetVersion.parse("1.0"))
     assert len(set(stored)) == 2
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_hashes(monkeypatch, tmp_path, inline):
+    base = registry_module.DEFAULT_REGISTRY.removesuffix("/index.json")
+    good = nupkg({"lib/a.dll": assembly(OLD)})
+    entry = {
+        "packageHash": base64.b64encode(hashlib.sha512(good).digest()).decode(),
+        "packageHashAlgorithm": "SHA512",
+    }
+    answers = {
+        f"{base}/flat/lib/1.0.0/lib.1.0.0.nupkg": good,
+        f"{base}/reg/lib/1.0.0.json": {"catalogEntry": entry if inline else f"{base}/entry"},
+        f"{base}/entry": entry,
+    }
+    asked = []
+
+    def get(url, *_):
+        asked.append(url)
+        if url not in answers:
+            raise PackageIndexError(f"HTTP 404 for {url}")
+        body = answers[url]
+        return body if isinstance(body, bytes) else json.dumps(body).encode(), {}, url
+
+    monkeypatch.setattr(registry_module, "get", get)
+    version = NugetVersion.parse("1.0")
+
+    def fetch(url=registry_module.DEFAULT_REGISTRY, listed=f"{base}/reg/"):
+        registry = NugetRegistry(url, tmp_path)
+        registry._services = f"{base}/flat/", listed
+        return registry.fetch("Lib", version)
+
+    assert fetch() == good
+    asked.clear()
+    assert fetch() == good and not asked
+    cached = next((tmp_path / "nuget-verified").iterdir())
+    cached.write_bytes(cached.read_bytes()[:-1] + b"x")
+    assert fetch() == good and asked
+    cached.unlink()
+    answers[f"{base}/flat/lib/1.0.0/lib.1.0.0.nupkg"] = nupkg({"lib/a.dll": assembly(NEW)})
+    for url in (registry_module.DEFAULT_REGISTRY, "https://other.example/index.json"):
+        with pytest.raises(PackageIndexError, match="hash mismatch"):
+            fetch(url)
+    # Another feed need not publish hashes, but NuGet does. What is strange is refused.
+    for wrong in ({"packageHash": 1}, {"packageHash": "x", "packageHashAlgorithm": "MD5"}):
+        answers[f"{base}/entry"] = answers[f"{base}/reg/lib/1.0.0.json"] = {
+            "catalogEntry": wrong
+        } | wrong
+        with pytest.raises(PackageIndexError, match="not published"):
+            fetch("https://other.example/index.json")
+    for missing in ({}, [], {"catalogEntry": {}}, {"catalogEntry": f"{base}/gone"}, None):
+        answers[f"{base}/reg/lib/1.0.0.json"] = missing
+        if missing is None:
+            del answers[f"{base}/reg/lib/1.0.0.json"]
+        with pytest.raises(PackageIndexError, match="cannot verify"):
+            fetch()
+        assert fetch("https://other.example/index.json")
+        shutil.rmtree(tmp_path / "nuget-verified")
+    with pytest.raises(PackageIndexError, match="cannot verify"):
+        fetch(listed="")
 
 
 def test_a_large_nuspec_is_refused(monkeypatch):

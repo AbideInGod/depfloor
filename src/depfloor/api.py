@@ -80,6 +80,14 @@ class State(enum.Enum):
 
 
 @dataclass(frozen=True)
+class Call:
+    """How something is called: with how many positional arguments, and which names."""
+
+    positional: int
+    names: frozenset[str]
+
+
+@dataclass(frozen=True)
 class Symbol:
     """``attrs`` looked up on ``module``, optionally called with ``keyword``.
 
@@ -88,7 +96,7 @@ class Symbol:
 
     module: Path
     attrs: Path = ()
-    keyword: str | None = None
+    keyword: str | Call | None = None
 
     @property
     def path(self) -> Path:
@@ -96,6 +104,8 @@ class Symbol:
 
     def __str__(self) -> str:
         path = ".".join(self.path).replace(".()", "()")
+        if isinstance(self.keyword, Call):
+            return f"{path}()"
         return f"{path}({self.keyword}=)" if self.keyword else path
 
 
@@ -408,9 +418,62 @@ class Package:
             state, resolved = self._resolve(symbol)
             if state is not State.EXISTS or symbol.keyword is None:
                 return state
+            if isinstance(symbol.keyword, Call):
+                problem = self._refuses(symbol, resolved, symbol.keyword)
+                if problem is None:
+                    return State.UNKNOWN
+                return State.MISSING if problem else State.EXISTS
             return self._accepts(resolved, symbol.keyword)
         except (_TooComplexError, RecursionError):
             return State.UNKNOWN
+
+    def problem(self, symbol: Symbol) -> str:
+        """Why the call does not work, if that is certain."""
+        self._steps = 0
+        try:
+            state, resolved = self._resolve(symbol)
+            if state is State.EXISTS and isinstance(symbol.keyword, Call):
+                return self._refuses(symbol, resolved, symbol.keyword) or ""
+        except (_TooComplexError, RecursionError):
+            pass
+        return ""
+
+    def _refuses(self, symbol: Symbol, resolved: Resolved, call: Call) -> str | None:
+        """What is wrong with the call: nothing (""), or None if that is unclear."""
+        bound = False
+        if isinstance(resolved, ClassRef):
+            if not self._is_built_plainly(resolved):
+                return None
+            resolved, bound = self._class_member(resolved, "__init__")[1], True
+        elif symbol.attrs:
+            parent = Symbol(symbol.module, symbol.attrs[:-1])
+            bound = isinstance(self._resolve(parent)[1], InstanceRef)
+        if not isinstance(resolved, FunctionRef):
+            return None
+        for decorator in resolved.node.decorator_list:
+            match dotted(decorator):
+                case ("classmethod",):
+                    bound = True
+                case ("staticmethod",):
+                    bound = False
+                case _:
+                    return None
+        return _mismatch(resolved.node.args, call, bound)
+
+    def _is_built_plainly(self, ref: ClassRef) -> bool:
+        """Whether calling the class only passes the arguments to ``__init__``."""
+        self._spend()
+        dataclass, plain = self._decorators(ref)
+        if dataclass is not None or not plain or ref.node.keywords:
+            return False
+        if self._class_member(ref, "__new__")[1] is not object:
+            return False
+        return all(
+            self._is_built_plainly(base)
+            if isinstance(base, ClassRef)
+            else base is object or base in PLAIN_EXCEPTIONS
+            for base in self._bases(ref)
+        )
 
     def _spend(self) -> None:
         self._steps += 1
@@ -633,6 +696,32 @@ class Package:
 
 
 # -- reading source --------------------------------------------------------
+
+
+def _mismatch(args: ast.arguments, call: Call, bound: bool) -> str | None:
+    """Why a function with these parameters refuses the call, or "" if it does not."""
+    every = [*args.posonlyargs, *args.args]
+    if bound and not every:
+        return None  # It takes itself from *args.
+    optional = {a.arg for a in every[len(every) - len(args.defaults) :]}
+    accepted = every[int(bound) :]
+    only_positional = {a.arg for a in args.posonlyargs}
+    names = [a.arg for a in accepted]
+    if call.positional > len(names) and not args.vararg:
+        count = f"{len(names)} positional argument{'s' * (len(names) != 1)}"
+        return f"it takes at most {count}, not {call.positional}"
+    given = names[: call.positional]
+    for name in given:
+        if name in call.names and name not in only_positional:
+            return f"`{name}` is given twice"
+    known = {*names, *(a.arg for a in args.kwonlyargs)} - only_positional
+    if not args.kwarg and (unknown := sorted(call.names - known)):
+        return f"it has no parameter `{unknown[0]}`"
+    needed = [n for n in names[call.positional :] if n not in optional]
+    needed += [a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is None]
+    if absent := [n for n in needed if n not in call.names or n in only_positional]:
+        return f"it requires `{absent[0]}`"
+    return ""
 
 
 def _returns_self(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:

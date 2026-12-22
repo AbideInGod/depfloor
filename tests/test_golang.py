@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import io
 import json
 import time
@@ -10,7 +12,7 @@ from depfloor.api import ArchiveError, State
 from depfloor.golang import registry as registry_module
 from depfloor.golang.module import GoModule
 from depfloor.golang.project import directives
-from depfloor.golang.registry import GoRegistry
+from depfloor.golang.registry import GoRegistry, module_hash
 from depfloor.golang.tokens import tokenize
 from depfloor.golang.version import GoVersion
 from depfloor.index import PackageIndexError
@@ -386,3 +388,128 @@ def test_downloads(proxy):
     for name, version in (("ex.am/gone", "v1.0.0"), ("ex.am/Lib", "latest")):
         with pytest.raises(ValueError):
             proxy.upgrades(PinnedDependency(name, version))
+
+
+# -- hashes ------------------------------------------------------------------
+
+
+def archive(text: str = "package lib", *more: str) -> bytes:
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as handle:
+        for name in ("lib.go", "go.mod", *more):
+            handle.writestr(f"ex.am/Lib@v1.0.0/{name}", text)
+    return data.getvalue()
+
+
+def h1(text: str = "package lib") -> str:
+    one = hashlib.sha256(text.encode()).hexdigest()
+    lines = "".join(f"{one}  ex.am/Lib@v1.0.0/{n}\n" for n in ("go.mod", "lib.go"))
+    return "h1:" + base64.b64encode(hashlib.sha256(lines.encode()).digest()).decode()
+
+
+V1 = GoVersion.parse("v1.0.0")
+KEY = ("ex.am/Lib", "v1.0.0")
+
+
+@pytest.fixture
+def public(monkeypatch, tmp_path):
+    """Go's own proxy and checksum database, with one module."""
+    zip_ = "https://proxy.golang.org/ex.am/!lib/@v/v1.0.0.zip"
+    sums = "https://sum.golang.org/lookup/ex.am/!lib@v1.0.0"
+    answers = {
+        zip_: archive(),
+        sums: f"7\nex.am/Lib v1.0.0 {h1()}\nex.am/Lib v1.0.0/go.mod h1:x\n\ntree".encode(),
+    }
+    asked = []
+
+    def get(url, limit, headers=None):
+        asked.append(url)
+        found = answers.get(url, "HTTP 404")
+        if isinstance(found, str):
+            raise PackageIndexError(found)
+        return found, {}, url
+
+    monkeypatch.setattr(registry_module, "get", get)
+
+    def fetch(sums=None, url=registry_module.DEFAULT_REGISTRY):
+        registry = GoRegistry(url, tmp_path)
+        registry.sums = {KEY: frozenset(sums)} if sums else {}
+        return registry.fetch("ex.am/Lib", V1)
+
+    return fetch, answers, asked, zip_, sums
+
+
+def test_the_hash_of_a_module():
+    assert module_hash(archive()) == h1()
+    assert module_hash(archive("other")) == h1("other") != h1()
+    with pytest.warns(UserWarning, match="Duplicate"):
+        twice = archive("package lib", "lib.go")
+    for data in (twice, b"PK", archive()[:-30], archive().replace(b"package", b"Package")):
+        with pytest.raises(ArchiveError):
+            module_hash(data)
+
+
+def test_the_hash_of_a_large_module(monkeypatch):
+    monkeypatch.setattr(registry_module, "MAX_MODULE", 20)
+    with pytest.raises(PackageIndexError, match="larger"):
+        module_hash(archive())
+
+
+def test_a_verified_module_is_kept(public, tmp_path):
+    fetch, answers, asked, zip_, sums = public
+    assert fetch() == fetch([h1()]) == archive()
+    assert asked == [zip_, sums]
+    with pytest.raises(PackageIndexError, match=r"go\.sum"):
+        fetch(["h1:other"])
+    cached = next((tmp_path / "go-verified").rglob("*.zip"))
+    cached.write_bytes(cached.read_bytes().replace(b"package", b"Package"))
+    assert fetch() == archive() and len(asked) == 4
+
+
+def test_modules_with_another_hash_are_refused(public, tmp_path):
+    fetch, answers, asked, zip_, sums = public
+    answers[zip_] = archive("package bad")
+    for known in (None, [h1()], [h1("package bad")], [h1(), h1("package bad")]):
+        with pytest.raises(PackageIndexError, match="hash mismatch"):
+            fetch(known)
+    assert not list(tmp_path.rglob("*.zip"))
+
+
+@pytest.mark.parametrize("answer", ["HTTP 404", "HTTP 410", "cannot fetch", b"", b"7\nex.am/Lib"])
+def test_without_the_database(public, tmp_path, answer):
+    fetch, answers, _, zip_, sums = public
+    answers[sums] = answer
+    with pytest.raises(PackageIndexError, match="cannot verify"):
+        fetch()
+    assert fetch([h1()]) == archive()
+    assert not list(tmp_path.rglob("*.zip"))  # Another project may not have this go.sum.
+    with pytest.raises(PackageIndexError, match="hash mismatch"):
+        fetch([h1("other")])
+
+
+def test_private_names_stay_private(public):
+    fetch, answers, asked, zip_, _ = public
+    own = zip_.replace("proxy.golang.org", "own.example")
+    answers[own] = archive()
+    url = "https://own.example/"
+    with pytest.raises(PackageIndexError, match="hash mismatch"):
+        fetch(["h1:other"], url)
+    assert fetch(None, url) == archive()
+    with pytest.raises(PackageIndexError, match="hash mismatch"):
+        fetch(["h1:other"], url)  # It is not taken from the cache unseen.
+    assert fetch([h1()], url) == archive()
+    assert set(asked) == {own}
+
+
+def test_go_sum(project, monkeypatch):
+    root = project(LIB)
+    text = "ex.am/go-lib v1.0.0 h1:a=\nex.am/go-lib v1.0.0/go.mod h1:b=\nx v1 h2:c\njunk\n"
+    (root / "go.sum").write_text(text)
+    fake = FakeRegistry()
+    monkeypatch.setattr(cli, "GoRegistry", lambda url: fake)
+    assert cli.main([str(root)]) == 0
+    assert fake.sums["ex.am/go-lib", "v1.0.0"] == {"h1:a="}
+    assert ("x", "v1") not in fake.sums
+    (root / "go.sum").unlink()
+    (root / "go.sum").mkdir()
+    assert cli.main([str(root)]) == 2  # Not the same as if there is none.

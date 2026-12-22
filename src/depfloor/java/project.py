@@ -19,6 +19,11 @@ SETTINGS = ("ignore", "source", "exclude")
 NO_VERSION = ""  # The reason follows later.
 UNCLEAR = "its version cannot be told without running the build"
 OWN = "belongs to this project"
+SOURCES = (".java", ".kt")
+# Parts of Kotlin projects that run elsewhere, and so do not use jar files.
+NOT_JAVA = re.compile(
+    r"(?:js|wasm|web|native|apple|ios|macos|tvos|watchos|linux|mingw)\w*Main", re.IGNORECASE
+)
 TESTS = re.compile(r"test|benchmark|example|jmh", re.IGNORECASE)
 
 
@@ -166,7 +171,12 @@ def find_sources(
         bases = [base for base in bases if is_inside(base) and base.is_dir()]
     if not bases:
         # src/main/java, and what variants of Android apps have besides.
-        bases = sorted(p for p in root.glob("src/*/java") if not TESTS.search(p.parent.name))
+        bases = sorted(
+            path
+            for language in ("java", "kotlin")
+            for path in root.glob(f"src/*/{language}")
+            if not TESTS.search(path.parent.name) and not NOT_JAVA.fullmatch(path.parent.name)
+        )
     if not bases and (root / "src").is_dir():
         bases = [root / "src"]
     bases = [base for base in bases if is_inside(base)]
@@ -179,7 +189,7 @@ def find_sources(
             folders[:] = [
                 f for f in folders if not f.startswith(".") and not Path(folder, f).is_junction()
             ]
-            files.update(Path(folder) / name for name in names if name.endswith(".java"))
+            files.update(Path(folder) / name for name in names if name.endswith(SOURCES))
     return sorted(
         f
         for f in files

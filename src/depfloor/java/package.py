@@ -7,11 +7,13 @@ needed has it, or a class above that is not in the package.
 from __future__ import annotations
 
 import re
+import struct
 from collections.abc import Callable
 
 from ..api import State
 from ..pinned import Name
 from .classfile import ClassFile, read_class
+from .kotlin import KotlinName
 
 VERSIONED = re.compile(r"META-INF/versions/\d+/")
 OBJECT = {
@@ -36,6 +38,7 @@ KNOWN = {
 OF_JAVA = ("java.", "javax.", "jdk.", "sun.", "com.sun.", "org.w3c.", "org.xml.")
 MAX_ABOVE = 200
 MAX_SPELLINGS = 20  # files that would be the same class in source code
+MAX_SEARCHED = 2 * 1024 * 1024 * 1024  # bytes to look for names of Kotlin in
 PER_FILE = 500  # bytes that remembering a file takes, about
 
 
@@ -52,16 +55,67 @@ class JavaPackage:
         self._classes: dict[str, list[ClassFile] | None] = {}
         self._gone: dict[str, State] = {}
         self._names: dict[str, set[str]] = {}  # as in source code -> as in files
+        self._folders: dict[str, list[bytes | None]] = {}
+        self._in_kotlin: dict[str, bool] = {}
+        self._searched = 0
         for path, data in files.items():
             name = _name(path)
             self._files.setdefault(name, []).append(data)
             self._names.setdefault(in_source(name), set()).add(name)
+            self._folders.setdefault(name.rpartition("/")[0], []).append(data)
 
     @property
     def names(self) -> list[str]:
         return list(self._names)
 
     def state(self, symbol: Name) -> State:
+        found = self._state(symbol)
+        if not isinstance(symbol, KotlinName):
+            return found
+        if symbol.member and symbol.owner in self._names:
+            if f"{symbol.owner}.{symbol.member}" not in self._names and (
+                self._is_kotlin(symbol.owner)
+            ):
+                return State.UNKNOWN  # It can be in the companion object.
+        elif found is State.MISSING and self._may_be_in_kotlin(symbol.owner):
+            return State.UNKNOWN
+        return found
+
+    def _is_kotlin(self, name: str) -> bool:
+        return any(
+            data is None or b"Lkotlin/Metadata;" in data
+            for file in self._names[name]
+            for data in self._files[file]
+        )
+
+    def _may_be_in_kotlin(self, name: str) -> bool:
+        """Whether a function, a property or another name for a type may be called so.
+
+        Kotlin lists them in a class for each file, as texts of their own.
+        """
+        if name not in self._in_kotlin:
+            self._in_kotlin[name] = self._find_in_kotlin(name)
+        return self._in_kotlin[name]
+
+    def _find_in_kotlin(self, name: str) -> bool:
+        if name.startswith("kotlin."):
+            return True  # Its own packages have some of them in other places.
+        folder, _, last = name.rpartition(".")
+        while folder and folder.replace(".", "/") not in self._folders:
+            folder = folder.rpartition(".")[0]
+        wanted = [
+            b"\1" + struct.pack(">H", len(w)) + w for w in (last.encode(), b"get" + last.encode())
+        ]
+        for data in self._folders.get(folder.replace(".", "/"), []):
+            self._searched += len(data or b"")
+            if data is None or self._searched > MAX_SEARCHED or any(w in data for w in wanted):
+                return True
+        package = name
+        while (package := package.rpartition(".")[0]) and package.rpartition(".")[2][:1].isupper():
+            pass  # Up to the package that the class is in.
+        return self.elsewhere(f"{package}.*")
+
+    def _state(self, symbol: Name) -> State:
         found = self._class(symbol.owner)
         if found is not State.EXISTS or not symbol.member:
             return found
@@ -145,4 +199,7 @@ def _name(path: str) -> str:
 
 
 def in_sources(paths: list[str]) -> set[str]:
-    return {in_source(_name(path)) for path in paths}
+    """The classes, and ``a.b.*`` for each package."""
+    names = {_name(path) for path in paths}
+    packages = {f"{name.rpartition('/')[0]}.*" for name in names}
+    return {in_source(name) for name in names | packages}

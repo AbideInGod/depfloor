@@ -11,6 +11,7 @@ from ..api import State
 from ..check import Result
 from ..pinned import Name, PinnedReleases
 from ..pinned import check as check_pinned
+from ..upgrade import Upgrade
 from ..usage import Usage
 from .package import NugetPackage
 from .project import CsharpProject
@@ -20,7 +21,12 @@ from .usage import Found, Reference, declared_types, read_file
 MAX_IMPORTED = 1000  # namespaces in one file
 
 
-def check(project: CsharpProject, registry: NugetRegistry, locate: bool = True) -> Result:
+def check(
+    project: CsharpProject,
+    registry: NugetRegistry,
+    locate: bool = True,
+    upgrade: Upgrade | None = None,
+) -> Result:
     def read(newer: list[PinnedReleases[Any, Any]], result: Result) -> Iterator[Usage]:
         files: list[Found] = []
         unread: list[Path] = []
@@ -36,7 +42,7 @@ def check(project: CsharpProject, registry: NugetRegistry, locate: bool = True) 
         newest = [releases.package(releases.versions[-1]) for releases in newer]
         yield from _Resolver(project, files, unread, packages, newest).usages()
 
-    return check_pinned(project, registry, read, locate)
+    return check_pinned(project, registry, read, locate, upgrade=upgrade)
 
 
 @dataclass(frozen=True)

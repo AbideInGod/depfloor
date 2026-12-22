@@ -10,6 +10,7 @@ from typing import Any
 
 from .check import Finding, Result, suggested_floors
 from .fix import Change
+from .history import History
 
 
 def _relative(path: Path, root: Path) -> str:
@@ -36,6 +37,14 @@ def _explain(finding: Finding) -> str:
         text = f"{finding.symbol} is not one of the {finding.declared} of {finding.package}"
         return f"{text}; what it does depends on the interpreter; {finding.works} is similar"
     where = f"{finding.package} {finding.broken}"
+    if finding.reason:
+        text = f"{finding.symbol} cannot be called like this in {where}: {finding.reason}"
+        text += (
+            f"; you use {finding.works}" if finding.pinned else f"; `{finding.declared}` allows it"
+        )
+        if finding.boundary:
+            return f"{text}; changed in {finding.boundary}"
+        return text
     if finding.kind == "too-new":
         text = f"{finding.symbol} does not exist in {where}, which `{finding.declared}` allows"
         if finding.floor and not finding.boundary:
@@ -86,11 +95,59 @@ def text(result: Result, root: Path, verbose: bool = False) -> str:
         lines.append(f"not sure about {len(names)} of {result.names} names: {listed}{more}")
     if result.unused and not result.checked and not verbose:
         lines.append(f"not imported, or only with a guard: {', '.join(result.unused)}")
+    if result.is_upgrade:
+        for name, low, high in result.checked:
+            if low == high:
+                lines.append(f"{name} {low} is the newest already")
+            else:
+                gone = sum(f.package == name for f in result.findings)
+                unsure = sum(package == name for package, _ in result.unsure)
+                lines.append(f"{name} {low} -> {high}: {_problems(gone, unsure)}")
     count = len(result.findings)
     summary = "no problems found" if not count else f"{count} problem{'s' * (count != 1)} found"
+    if result.known:
+        summary = summary.replace("no problems", "no new problems") + f", {result.known} known"
     checked = len(result.checked)
     lines.append(f"{summary}; {checked} dependenc{'y' if checked == 1 else 'ies'} checked")
     return "\n".join(map(printable, lines))
+
+
+def _problems(count: int, unsure: int) -> str:
+    if count:
+        return f"{count} problem{'s' * (count != 1)}"
+    return "no problems, but see above" if unsure else "all that you use is still there"
+
+
+REGISTRIES = {"python": "PyPI", "javascript": "npm", "rust": "crates.io", "php": "Packagist"}
+
+
+def history(answer: History, language: str) -> str:
+    name, package = answer.symbol, answer.package
+    # Releases that cannot be judged may lie between the two.
+    added = f"added in {answer.added} ({answer.before} does not have it)"
+    removed = f"removed in {answer.removed} ({answer.last} still had it)"
+    match answer.kind:
+        case "added":
+            text = f"{name} was {added}; {package} {answer.newest} has it"
+        case "always":
+            text = (
+                f"{name} is in {package} since {answer.oldest} or earlier; {answer.newest} has it"
+            )
+        case "removed":
+            text = f"{name} was {removed}; {package} {answer.newest} does not have it"
+        case "brief":
+            text = f"{name} was {added} and {removed}"
+        case "never":
+            text = f"{name} is neither in {package} {answer.oldest} nor in {answer.newest}"
+        case _:
+            text = f"cannot tell for sure whether {package} has {name}"
+    return printable(f"{text} [{REGISTRIES.get(language, language)}]")
+
+
+def history_as_json(answer: History, language: str) -> str:
+    fields: dict[str, str | None] = {"language": language}
+    fields |= {k: None if v is None else str(v) for k, v in vars(answer).items()}
+    return json.dumps(fields, indent=2)
 
 
 def fixed(changes: list[Change], left: list[str], root: Path) -> str:
@@ -105,39 +162,45 @@ def fixed(changes: list[Change], left: list[str], root: Path) -> str:
 
 
 def as_json(result: Result, root: Path) -> str:
-    return json.dumps(
-        {
-            "findings": [
-                {
-                    "package": f.package,
-                    "declared": f.declared,
-                    "symbol": str(f.symbol),
-                    "kind": f.kind,
-                    "broken_version": str(f.broken),
-                    "working_version": str(f.works),
-                    "boundary_version": str(f.boundary) if f.boundary else None,
-                    "versions_between": [str(v) for v in f.where],
-                    "usages": [
-                        {"path": _relative(u.path, root), "line": u.line, "column": u.column}
-                        for u in f.usages
-                    ],
-                }
-                for f in result.findings
-            ],
-            "suggested_floors": {n: str(v) for n, v in sorted(suggested_floors(result).items())},
-            "checked": [
-                {"package": n, "floor": str(low), "newest": str(high)}
-                for n, low, high in result.checked
-            ],
-            "names": result.names,
-            "unsure": [{"package": p, "symbol": s} for p, s in result.unsure],
-            "not_imported": result.unused,
-            "skipped": [{"name": n, "reason": r} for n, r in result.skipped],
-            "failed": [{"name": n, "reason": r} for n, r in result.failed]
-            + [{"name": _relative(p, root), "reason": r} for p, r in result.unparsed],
-        },
-        indent=2,
-    )
+    return json.dumps(as_dict(result, root), indent=2)
+
+
+def as_dict(result: Result, root: Path) -> dict[str, Any]:
+    return {
+        **({"upgrade": True} if result.is_upgrade else {}),
+        "findings": [
+            {
+                "package": f.package,
+                "declared": f.declared,
+                "symbol": str(f.symbol),
+                "kind": f.kind,
+                "reason": f.reason or None,
+                "broken_version": str(f.broken),
+                "working_version": str(f.works),
+                "boundary_version": str(f.boundary) if f.boundary else None,
+                "floor_version": str(f.floor) if f.floor else None,
+                "pinned": f.pinned,
+                "versions_between": [str(v) for v in f.where],
+                "usages": [
+                    {"path": _relative(u.path, root), "line": u.line, "column": u.column}
+                    for u in f.usages
+                ],
+            }
+            for f in result.findings
+        ],
+        "suggested_floors": {n: str(v) for n, v in sorted(suggested_floors(result).items())},
+        "checked": [
+            {"package": n, "floor": str(low), "newest": str(high)}
+            for n, low, high in result.checked
+        ],
+        "names": result.names,
+        "unsure": [{"package": p, "symbol": s} for p, s in result.unsure],
+        "not_imported": result.unused,
+        "skipped": [{"name": n, "reason": r} for n, r in result.skipped],
+        "failed": [{"name": n, "reason": r} for n, r in result.failed]
+        + [{"name": _relative(p, root), "reason": r} for p, r in result.unparsed],
+        "known": result.known,
+    }
 
 
 def _escape(value: str, prop: bool = False) -> str:

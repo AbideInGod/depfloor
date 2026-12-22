@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -43,11 +44,14 @@ class Archive:
 
 
 class NugetRegistry:
+    any_major = False  # whether a new major version counts as an upgrade
+
     def __init__(self, url: str = DEFAULT_REGISTRY, cache: Path | None = None) -> None:
         self.url = url
         self.cache = cache or cache_dir()
         self._services: tuple[str, str] | None = None
         self._versions: dict[str, list[NugetVersion] | PackageIndexError] = {}
+        self._entries: dict[tuple[str, NugetVersion], dict[str, Any]] = {}
         self._packages: dict[tuple[str, NugetVersion], NugetPackage] = {}
         self._required: dict[tuple[str, NugetVersion], list[tuple[str, str]]] = {}
 
@@ -110,7 +114,7 @@ class NugetRegistry:
         available = [
             v
             for v in self.versions(dependency.name)
-            if v >= declared and allows(dependency.version, v)
+            if v >= declared and (self.any_major or allows(dependency.version, v))
         ]
         # If there is no such version, NuGet takes the next one.
         current = next((v for v in available if v == declared or not v.prerelease), None)
@@ -119,7 +123,9 @@ class NugetRegistry:
         newer = [
             v
             for v in available
-            if v > current and not v.prerelease and v.release[0] == current.release[0]
+            if v > current
+            and not v.prerelease
+            and (self.any_major or v.release[0] == current.release[0])
         ]
         for _ in range(MAX_UNLISTED):
             if not newer or self._is_listed(dependency.name, newer[-1]):
@@ -129,14 +135,20 @@ class NugetRegistry:
 
     def _is_listed(self, name: str, version: NugetVersion) -> bool:
         """Whether NuGet still offers it for upgrades. Authors hide broken releases."""
-        base = self.services()[1]
-        if not base:
+        if not self.services()[1]:
             return True
         try:
-            content = _json(f"{base}{name.lower()}/{_path(version)}.json")
+            return self._entry(name, version).get("listed") is not False
         except PackageIndexError:
             return True
-        return not isinstance(content, dict) or content.get("listed") is not False
+
+    def _entry(self, name: str, version: NugetVersion) -> dict[str, Any]:
+        """What the registry says about one release."""
+        key = name.lower(), version
+        if key not in self._entries:
+            content = _json(f"{self.services()[1]}{name.lower()}/{_path(version)}.json")
+            self._entries[key] = content if isinstance(content, dict) else {}
+        return self._entries[key]
 
     # -- packages ----------------------------------------------------------
 
@@ -184,16 +196,44 @@ class NugetRegistry:
     def fetch(self, name: str, version: NugetVersion) -> bytes:
         folder, file = name.lower(), _path(version)
         url = f"{self.services()[0]}{folder}/{file}/{folder}.{file}.nupkg"
-        path = self.cache / "nuget" / hashlib.sha256(f"{self.url} {url}".encode()).hexdigest()
+        key = hashlib.sha256(f"{self.url} {url}".encode()).hexdigest()
+        path = self.cache / "nuget-verified" / key
         try:
-            data = path.read_bytes()
-            if data.startswith(b"PK"):
+            with path.open("rb") as handle:
+                digest = handle.read(64).decode("ascii", "replace")
+                data = handle.read()
+            if hashlib.sha256(data).hexdigest() == digest:
                 return data
         except OSError:
             pass
         data = get(url, MAX_ARCHIVE)[0]
-        store(path, data)
+        self._verify(name, version, data)
+        store(path, hashlib.sha256(data).hexdigest().encode() + data)
         return data
+
+    def _verify(self, name: str, version: NugetVersion, data: bytes) -> None:
+        """Compare the package with the hash in the catalog.
+
+        NuGet has one for each package. Other feeds need not have a catalog.
+        """
+        try:
+            entry = self._entry(name, version).get("catalogEntry") if self.services()[1] else None
+            if isinstance(entry, str):
+                check_url(entry, self.url)
+                entry = _json(entry)
+        except PackageIndexError as exc:
+            if self.url != DEFAULT_REGISTRY and str(exc).startswith("HTTP 404"):
+                return
+            raise PackageIndexError(f"cannot verify {name} {version}: {exc}") from exc
+        entry = entry if isinstance(entry, dict) else {}
+        expected, algorithm = entry.get("packageHash"), entry.get("packageHashAlgorithm")
+        if expected is None and self.url != DEFAULT_REGISTRY:
+            return
+        if not isinstance(expected, str) or algorithm not in ("SHA512", "SHA256"):
+            raise PackageIndexError(f"cannot verify {name} {version}: its hash is not published")
+        found = base64.b64encode(hashlib.new(algorithm.lower(), data).digest()).decode()
+        if found != expected:
+            raise PackageIndexError(f"hash mismatch for {name} {version}")
 
 
 def _path(version: NugetVersion) -> str:

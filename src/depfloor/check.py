@@ -12,9 +12,10 @@ from typing import Any, Protocol
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from .api import ArchiveError, Package, State, Symbol, read_sdist, read_wheel, wheel_package
+from .api import ArchiveError, Call, Package, State, Symbol, read_sdist, read_wheel, wheel_package
 from .index import Archive, Index, PackageIndexError, TooLargeError
 from .project import Dependency, Project
+from .upgrade import Upgrade
 from .usage import Usage, find_flags, find_usages
 
 MAX_LOCATE = 40  # releases to look at for one finding
@@ -43,6 +44,7 @@ class Finding:
     # Whether all of a major version before ``floor`` may have the symbol, too.
     is_far: bool = False
     pinned: bool = False  # ``declared`` is a version, not a range: this is about an upgrade
+    reason: str = ""  # why a call does not work, if the function itself exists
 
 
 @dataclass
@@ -57,6 +59,8 @@ class Result:
     between: dict[str, list[Any]] = field(default_factory=dict)  # also looked at
     names: int = 0  # that were looked up
     unsure: list[tuple[str, str]] = field(default_factory=list)  # packages, and names in them
+    known: int = 0  # findings that a baseline hides, at least in part
+    is_upgrade: bool = False  # ``checked`` has the versions in use and those to upgrade to
 
     def sort(
         self, loaded: Iterable[tuple[str, Releases | Exception | str | None]]
@@ -75,6 +79,18 @@ class Result:
                 self.checked.append((name, outcome.versions[0], outcome.versions[-1]))
                 self.versions[name] = outcome.versions
         return ready
+
+    def only(self, upgrade: Upgrade | None) -> None:
+        """Leave out what was only read to tell packages apart."""
+        if upgrade is None:
+            return
+        self.is_upgrade = True
+        wants = upgrade.wants
+        self.checked = [entry for entry in self.checked if wants(entry[0])]
+        self.skipped = [entry for entry in self.skipped if wants(entry[0])]
+        self.failed = [entry for entry in self.failed if wants(entry[0])]
+        self.unsure = [entry for entry in self.unsure if wants(entry[0])]
+        self.unused = [name for name in self.unused if wants(name)]
 
 
 class Answers(Protocol):
@@ -147,16 +163,19 @@ class Loaded[V, P]:
 class PythonReleases(Loaded[Version, Package]):
     """The versions of one dependency that its declared range allows."""
 
-    def __init__(self, dependency: Dependency, index: Index) -> None:
+    def __init__(
+        self, dependency: Dependency, index: Index, upgrade: Upgrade | None = None
+    ) -> None:
         super().__init__()
         self.name = dependency.name
         self.declared = dependency.declared
         self.index = index
+        self.pinned = upgrade is not None
         available = index.releases(dependency.name, dependency.pythons)
-        self.archives: dict[Version, Archive] = {
-            v: available[v] for v in dependency.allowed(available)
-        }
-        self.versions = list(self.archives)
+        self.archives: dict[Version, Archive] = available
+        self.versions = dependency.allowed(available)
+        if upgrade and self.versions:
+            self.versions = upgrade.choose(self.name, self.versions, available)
         self.imported: set[str] = set()  # the top-level names that the project imports
 
     def owns(self, symbol: Symbol) -> bool:
@@ -182,7 +201,13 @@ class PythonReleases(Loaded[Version, Package]):
         return read_wheel(data) if archive.is_wheel else read_sdist(data, archive.filename)
 
 
-def check(project: Project, index: Index, locate: bool = True, between: bool = False) -> Result:
+def check(
+    project: Project,
+    index: Index,
+    locate: bool = True,
+    between: bool = False,
+    upgrade: Upgrade | None = None,
+) -> Result:
     result = Result(skipped=list(project.skipped))
     by_symbol: dict[Symbol, list[Usage]] = defaultdict(list)
     flags: set[str] = set()
@@ -213,19 +238,19 @@ def check(project: Project, index: Index, locate: bool = True, between: bool = F
     def find(dependency: Dependency) -> PythonReleases | Exception | str | None:
         """The releases, why there are none, or None if they are not needed."""
         try:
-            releases = PythonReleases(dependency, index)
+            releases = PythonReleases(dependency, index, upgrade)
             if not releases.versions:
                 return "no matching release on the index"
             top_level, regular = releases.top_level()
             if imported.isdisjoint(top_level):
                 return None
-            if not dependency.has_floor:
+            if not dependency.has_floor and not upgrade:
                 return "no lower bound declared"
             used[dependency.name] = releases.imported = imported & top_level
             for name in regular:
                 providers[name].append(dependency.name)
             return releases
-        except TooLargeError as exc:
+        except (TooLargeError, ValueError) as exc:
             return str(exc)
         except (PackageIndexError, ArchiveError) as exc:
             return exc
@@ -237,6 +262,8 @@ def check(project: Project, index: Index, locate: bool = True, between: bool = F
         if not isinstance(releases, PythonReleases):
             return releases
         name = releases.name
+        if upgrade and not upgrade.wants(name) and used[name].isdisjoint(wanted()):
+            return None
         others = {o for module in used[name] for o in providers[module]} - {name}
         if others and all(len(providers[module]) > 1 for module in used[name]):
             return f"cannot be told apart from {', '.join(sorted(others))}"
@@ -249,11 +276,20 @@ def check(project: Project, index: Index, locate: bool = True, between: bool = F
         except (PackageIndexError, ArchiveError) as exc:
             return exc
 
+    def wanted() -> set[str]:
+        """The modules of what is upgraded, which other packages may have, too."""
+        return {
+            m for name, modules in used.items() if upgrade and upgrade.wants(name) for m in modules
+        }
+
+    if upgrade:
+        upgrade.require(d.name for d in dependencies)
     with ThreadPoolExecutor(max_workers=8) as pool:
         loaded = list(pool.map(load, list(pool.map(find, dependencies))))
 
     ready = result.sort(zip((d.name for d in dependencies), loaded, strict=True))
     compare(by_symbol, ready, result, project.ignore, locate, between)
+    result.only(upgrade)
     return result
 
 
@@ -275,7 +311,8 @@ def compare(
             for r in possible
         )
         owners = [r for r in possible if r.owns(symbol)]
-        if owners and not all(u.guarded for u in usages):
+        # Most calls cannot be judged for sure; their names are counted already.
+        if owners and not is_call(symbol) and not all(u.guarded for u in usages):
             result.names += 1
             if not hits and (name := _unsure(owners, symbol)):
                 unsure[symbol] = name
@@ -324,10 +361,13 @@ def _first_unsure(unsure: dict[Any, str], ignore: set[str]) -> list[tuple[str, s
     return sorted(found)
 
 
+def last_of_each_minor(versions: list[Any]) -> list[Any]:
+    return list({tuple(v.release[:2]): v for v in versions}.values())
+
+
 def _between(versions: list[Any]) -> list[Any]:
     """The last release of each minor series, but not the ends of the range."""
-    last = {tuple(v.release[:2]): v for v in versions}
-    found = [v for v in last.values() if v not in (versions[0], versions[-1])]
+    found = [v for v in last_of_each_minor(versions) if v not in (versions[0], versions[-1])]
     if len(found) > MAX_BETWEEN:
         found = [found[i * len(found) // MAX_BETWEEN] for i in range(MAX_BETWEEN)]
     return found
@@ -344,7 +384,7 @@ def _look_between(
     others = [r for r in ready if r is not releases]
     agreed: dict[Any, State] = {}
     for symbol, usages in by_symbol.items():
-        if not releases.may_have(symbol):
+        if is_call(symbol) or not releases.may_have(symbol):
             continue
         state = first.state(symbol)
         if state is State.UNKNOWN or state is not last.state(symbol):
@@ -417,22 +457,42 @@ def _compare(releases: Releases, symbol: Any, usages: list[Usage]) -> Finding | 
         return None
     finding = Finding(releases.name, releases.declared, symbol, kind, broken, works, None, usages)
     finding.pinned = releases.pinned
+    if is_call(symbol):
+        finding.reason = _reason(releases, broken, symbol)
     return finding
+
+
+def is_call(symbol: Any) -> bool:
+    return isinstance(symbol.keyword, Call)
+
+
+def _reason(releases: Releases, version: Any, symbol: Any) -> str:
+    package = releases.package(version)
+    return package.problem(symbol) if isinstance(package, Package) else ""
 
 
 def _without_consequences(findings: list[Finding]) -> list[Finding]:
     """If ``pkg.a`` is missing, do not also report ``pkg.a.b`` or ``pkg.a(x=)``."""
     paths = {(f.kind, f.symbol.path) for f in findings if not f.symbol.keyword}
+    named = {
+        (f.kind, f.symbol.path, f.symbol.keyword)
+        for f in findings
+        if isinstance(f.symbol.keyword, str)
+    }
 
     def is_root(finding: Finding) -> bool:
         path = finding.symbol.path
+        if is_call(finding.symbol) and any(
+            (finding.kind, path, name) in named for name in finding.symbol.keyword.names
+        ):
+            return False
         shortest = len(path) if finding.symbol.keyword else len(path) - 1
         return not any((finding.kind, path[:i]) in paths for i in range(1, shortest + 1))
 
     # `import a.b` and `from a import b` are different lookups of the same thing.
-    merged: dict[tuple[str, str], Finding] = {}
+    merged: dict[tuple[str, str, str], Finding] = {}
     for finding in filter(is_root, findings):
-        known = merged.setdefault((finding.kind, str(finding.symbol)), finding)
+        known = merged.setdefault((finding.kind, str(finding.symbol), finding.reason), finding)
         if known is not finding:
             known.usages = sorted({*known.usages, *finding.usages}, key=_position)
     return list(merged.values())

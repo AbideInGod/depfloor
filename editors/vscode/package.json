@@ -1,0 +1,86 @@
+{
+  "name": "depfloor",
+  "displayName": "depfloor",
+  "description": "Shows the APIs you use that your declared dependency versions lack, in Python, JavaScript, PHP, Rust, Go, Java and C#",
+  "version": "0.1.0",
+  "publisher": "AbideInGod",
+  "license": "MIT",
+  "icon": "icon.png",
+  "preview": true,
+  "galleryBanner": { "color": "#17332B", "theme": "dark" },
+  "repository": { "type": "git", "url": "https://github.com/AbideInGod/depfloor.git" },
+  "bugs": { "url": "https://github.com/AbideInGod/depfloor/issues" },
+  "homepage": "https://github.com/AbideInGod/depfloor#readme",
+  "categories": ["Linters"],
+  "keywords": ["dependencies", "compatibility", "semver", "npm", "python"],
+  "engines": { "vscode": "^1.85.0" },
+  "extensionKind": ["workspace"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "depfloor reads the files of the project and asks package registries about its dependencies."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "depfloor needs the files on disk."
+    }
+  },
+  "contributes": {
+    "commands": [
+      { "command": "depfloor.check", "category": "depfloor", "title": "Check project" },
+      { "command": "depfloor.fix", "category": "depfloor", "title": "Raise lower bounds" },
+      { "command": "depfloor.cancel", "category": "depfloor", "title": "Stop checking" },
+      { "command": "depfloor.output", "category": "depfloor", "title": "Show output" }
+    ],
+    "configuration": {
+      "title": "depfloor",
+      "properties": {
+        "depfloor.run": {
+          "type": "string",
+          "enum": ["automatic", "manual"],
+          "enumDescriptions": [
+            "When a folder is opened, and when a source or manifest file is saved",
+            "Only with the command \"depfloor: Check project\""
+          ],
+          "default": "automatic",
+          "scope": "resource",
+          "description": "When to check."
+        },
+        "depfloor.projects": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["."],
+          "scope": "resource",
+          "markdownDescription": "What to check in the folder: directories with a manifest, or `.csproj` files, such as `[\"api\", \"web\"]`."
+        },
+        "depfloor.language": {
+          "type": "string",
+          "enum": ["auto", "python", "javascript", "php", "rust", "go", "java", "csharp"],
+          "default": "auto",
+          "scope": "resource",
+          "description": "What to check if a directory has several kinds of projects."
+        },
+        "depfloor.between": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Also check releases between the oldest and the newest. This downloads more, and does not apply to Go, Java and C#."
+        },
+        "depfloor.uvxPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "The full path of `uvx`, if it is not found by itself."
+        },
+        "depfloor.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "The full path of an installed `depfloor`, to use it instead of `uvx`."
+        }
+      }
+    }
+  }
+}

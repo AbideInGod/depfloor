@@ -17,6 +17,7 @@ from typing import Any, Protocol
 from .api import ArchiveError, State
 from .check import Loaded, Releases, Result, compare
 from .index import PackageIndexError, TooLargeError
+from .upgrade import Upgrade
 from .usage import Usage
 
 
@@ -71,12 +72,19 @@ class PinnedRegistry[V, P: PinnedPackage](Protocol):
 class PinnedReleases[V, P: PinnedPackage](Loaded[V, P]):
     pinned = True
 
-    def __init__(self, dependency: PinnedDependency, registry: PinnedRegistry[V, P]) -> None:
+    def __init__(
+        self,
+        dependency: PinnedDependency,
+        registry: PinnedRegistry[V, P],
+        upgrade: Upgrade | None = None,
+    ) -> None:
         super().__init__()
         self.name = dependency.name
         self.declared = dependency.version
         self.registry = registry
         self.versions = registry.upgrades(dependency)
+        if upgrade:
+            self.versions = upgrade.choose(self.name, self.versions[:1], self.versions)
 
     def load(self, version: V) -> P:
         return self.registry.package(self.name, version)
@@ -99,6 +107,7 @@ def check(
     read: Reader,
     locate: bool = True,
     is_used: Callable[[str], bool] = lambda name: True,
+    upgrade: Upgrade | None = None,
 ) -> Result:
     """``is_used`` may tell that a dependency need not be downloaded."""
     result = Result(skipped=list(project.skipped))
@@ -107,10 +116,10 @@ def check(
     def load(
         dependency: PinnedDependency,
     ) -> PinnedReleases[Any, Any] | Exception | str | None:
-        if not is_used(dependency.name):
+        if not is_used(dependency.name) or (upgrade and not upgrade.wants(dependency.name)):
             return None
         try:
-            releases = PinnedReleases(dependency, registry)
+            releases = PinnedReleases(dependency, registry, upgrade)
             if len(releases.versions) > 1:
                 releases.package(releases.versions[0])
                 releases.package(releases.versions[-1])
@@ -120,6 +129,8 @@ def check(
         except (PackageIndexError, ArchiveError) as exc:
             return exc
 
+    if upgrade:
+        upgrade.require(d.name for d in dependencies)
     with ThreadPoolExecutor(max_workers=8) as pool:
         loaded = list(pool.map(load, dependencies))
     names = [d.name for d in dependencies]
@@ -129,4 +140,5 @@ def check(
     for usage in read(newer, result):
         by_symbol[usage.symbol].append(usage)
     compare(by_symbol, list(newer), result, project.ignore, locate)
+    result.only(upgrade)
     return result

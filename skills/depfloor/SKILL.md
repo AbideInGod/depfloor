@@ -1,6 +1,6 @@
 ---
 name: depfloor
-description: Check that code works with the oldest and newest dependency versions a project allows. Use after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript, PHP, Rust, Go, Java or C# project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
+description: Check that code works with the oldest and newest dependency versions a project allows. Use before upgrading a dependency, after adding or changing an import, a dependency or a version range in a Python, JavaScript/TypeScript, PHP, Rust, Go, Java or C# project, before a release, and when somebody reports an ImportError, AttributeError or "is not a function" that you cannot reproduce.
 ---
 
 # depfloor
@@ -17,7 +17,8 @@ uvx depfloor --format json
 
 Run it in the directory with `pyproject.toml`, `setup.cfg`, `setup.py`, `package.json`,
 `composer.json`, `Cargo.toml`, `go.mod`, `pom.xml`, `build.gradle` or a `.csproj` file.
-It needs [uv](https://docs.astral.sh/uv/). In a monorepo, run it once for each package.
+It needs [uv](https://docs.astral.sh/uv/). In a monorepo, add `--all`. If you have the tools
+`check_project`, `check_upgrade` and `when_added` of depfloor, use those instead.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -25,12 +26,23 @@ It needs [uv](https://docs.astral.sh/uv/). In a monorepo, run it once for each p
 | 1 | `findings` lists symbols that are missing at one end of a range |
 | 2 | The check is incomplete: read `failed` and `skipped`, and do not call it a pass |
 
+## Before an upgrade, or when you are not sure about an API
+
+```bash
+uvx depfloor upgrade pydantic react@19 --format json   # what the project uses that is gone
+uvx depfloor when httpx "httpx.get(proxy)"             # which release added or removed it
+```
+
+`upgrade` starts from the version in the lock file. For `when`, exit code 1 means that no
+release looked at has the name, and 2 that depfloor cannot tell.
+
 ## Act on a finding
 
 - `kind: "too-new"`: the oldest allowed release lacks the symbol. Either raise the lower
   bound, with `uvx depfloor --fix`, or keep the bound and guard the use with a fallback.
   A higher bound can be a breaking change for the users of a library, so ask if you
   cannot tell which one the project prefers.
+- `reason` is set if the function is there, but does not accept the call.
 - `kind: "removed"`: the newest allowed release lacks the symbol. Move to the replacement,
   or add an upper bound. `--fix` does not do this.
 - In Go, Java and C#, a finding is about an upgrade: the code works with the version in use,

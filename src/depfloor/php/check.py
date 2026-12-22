@@ -10,6 +10,7 @@ from pathlib import Path
 from ..api import ArchiveError, State
 from ..check import Loaded, Result, compare
 from ..index import PackageIndexError, TooLargeError
+from ..upgrade import Upgrade
 from ..usage import Usage
 from .package import Autoload, PhpPackage, PhpSymbol
 from .project import PhpDependency, PhpProject
@@ -21,13 +22,18 @@ from .version import PhpVersion
 class PhpReleases(Loaded[PhpVersion, PhpPackage]):
     """The versions of one dependency that its declared range allows."""
 
-    def __init__(self, dependency: PhpDependency, registry: PhpRegistry) -> None:
+    def __init__(
+        self, dependency: PhpDependency, registry: PhpRegistry, upgrade: Upgrade | None = None
+    ) -> None:
         super().__init__()
+        self.pinned = upgrade is not None
         self.name = dependency.name
         self.declared = dependency.declared
         self.registry = registry
         self.archives = registry.releases(dependency.name)
         self.versions = dependency.filter(self.archives)
+        if upgrade and self.versions:
+            self.versions = upgrade.choose(self.name, self.versions, self.archives)
         self._mine: dict[PhpSymbol, bool] = {}
         ends = {self.versions[0], self.versions[-1]} if self.versions else set()
         self.autoloads: list[Autoload] = [self.archives[v].autoload for v in ends]
@@ -53,7 +59,11 @@ class PhpReleases(Loaded[PhpVersion, PhpPackage]):
 
 
 def check(
-    project: PhpProject, registry: PhpRegistry, locate: bool = True, between: bool = False
+    project: PhpProject,
+    registry: PhpRegistry,
+    locate: bool = True,
+    between: bool = False,
+    upgrade: Upgrade | None = None,
 ) -> Result:
     result = Result(skipped=list(project.skipped))
     ignored = {name.lower() for name in project.ignore}
@@ -75,21 +85,23 @@ def check(
 
     def load(dependency: PhpDependency) -> PhpReleases | Exception | str | None:
         try:
-            releases = PhpReleases(dependency, registry)
+            releases = PhpReleases(dependency, registry, upgrade)
             if not releases.versions:
                 return "no matching release on Packagist"
             if not any(releases.in_namespace(symbol) for symbol in needed):
                 return None
-            if not dependency.has_floor:
+            if not dependency.has_floor and not upgrade:
                 return "no lower bound declared"
             releases.package(releases.versions[0])
             releases.package(releases.versions[-1])
             return releases
-        except TooLargeError as exc:
+        except (TooLargeError, ValueError) as exc:
             return str(exc)
         except (PackageIndexError, ArchiveError) as exc:
             return exc
 
+    if upgrade:
+        upgrade.require(d.name for d in dependencies)
     with ThreadPoolExecutor(max_workers=8) as pool:
         loaded = list(pool.map(load, dependencies))
     ready = result.sort(zip((d.name for d in dependencies), loaded, strict=True))
@@ -116,6 +128,7 @@ def check(
             result.unsure.append((finding.package, str(finding.symbol)))
         else:
             result.findings.append(finding)
+    result.only(upgrade)
     return result
 
 

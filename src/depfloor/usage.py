@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .api import AENTER, CALL, ENTER, Symbol, count_tokens, dotted, is_type_checking, names_in
+from .api import AENTER, CALL, ENTER, Call, Symbol, count_tokens, dotted, is_type_checking, names_in
 from .files import read_source
 
 MAX_TOKENS = 1_000_000  # Parsing takes up to about 1 kB of memory for each.
@@ -596,4 +596,8 @@ class _Finder(ast.NodeVisitor):
                 if keyword.arg:
                     called = Symbol(symbol.module, symbol.attrs, keyword.arg)
                     self._record(called, keyword.value)
+            names = [keyword.arg for keyword in node.keywords]
+            if None not in names and not any(isinstance(a, ast.Starred) for a in node.args):
+                call = Call(len(node.args), frozenset(filter(None, names)))
+                self._record(Symbol(symbol.module, symbol.attrs, call), node)
         self.generic_visit(node)

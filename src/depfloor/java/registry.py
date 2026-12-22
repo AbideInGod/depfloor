@@ -24,10 +24,15 @@ MAX_CLASSES = 128 * 1024 * 1024  # unpacked, of one release; large ones have 60 
 MAX_NAMES = 2_000_000  # of classes in other packages, to keep in one run
 MAX_ELSEWHERE = 60  # packages to look for a class in
 MAX_LIBS = 100  # jar files in a package for Android
+MAX_CHECKSUM = 64 * 1024
+# Each file has a .sha1. Some have both others, too, so do not ask for .sha512 before it.
+CHECKSUMS = {"sha256": 64, "sha1": 40, "sha512": 128}
 NOT_NEEDED = {"test", "system", "import"}
 
 
 class MavenRegistry:
+    any_major = False  # whether a new major version counts as an upgrade
+
     def __init__(self, url: str = DEFAULT_REGISTRY, cache: Path | None = None) -> None:
         self.url = url.rstrip("/") + "/"
         self.cache = cache or cache_dir()
@@ -60,7 +65,7 @@ class MavenRegistry:
         if dependency.version not in listed:
             raise ValueError(f"version {dependency.version} is not in the registry")
         self._current[dependency.name] = current
-        return upgrades(current, [v for v in listed if PART.fullmatch(v)])
+        return upgrades(current, [v for v in listed if PART.fullmatch(v)], self.any_major)
 
     def package(self, name: str, version: MavenVersion) -> JavaPackage:
         group, _, artifact = name.partition(":")
@@ -141,18 +146,44 @@ class MavenRegistry:
         if classifier and not PART.fullmatch(wanted.classifier):
             raise PackageIndexError(f"invalid classifier {wanted.classifier!r}")
         url = f"{folder}/{wanted.artifact}-{wanted.version}{classifier}.{extension}"
-        path = self.cache / "maven" / hashlib.sha256(url.encode()).hexdigest()
-        start = b"PK" if extension != "pom" else b""
+        path = self.cache / "maven-verified" / hashlib.sha256(url.encode()).hexdigest()
         try:
-            data = path.read_bytes()
-            if data and data.startswith(start):
+            with path.open("rb") as handle:
+                digest = handle.read(64).decode("ascii", "replace")
+                data = handle.read()
+            if hashlib.sha256(data).hexdigest() == digest:
                 return data
         except OSError:
             pass
         data = get(url, limit)[0]
+        self._verify(url, data)
         if not wanted.version.upper().endswith("SNAPSHOT"):
-            store(path, data)
+            store(path, hashlib.sha256(data).hexdigest().encode() + data)
         return data
+
+    def _verify(self, url: str, data: bytes) -> None:
+        """Compare the file with the checksum next to it.
+
+        Maven Central has one for each file. Other registries may have none at all.
+        """
+        file, unreadable = url.rpartition("/")[2], False
+        for kind, length in CHECKSUMS.items():
+            try:
+                text = get(f"{url}.{kind}", MAX_CHECKSUM)[0].decode("ascii", "replace")
+            except PackageIndexError as exc:
+                if str(exc).startswith("HTTP 404"):
+                    continue
+                raise PackageIndexError(f"cannot verify {file}: {exc}") from exc
+            # Some tools write the name of the file before or after it.
+            hashes = [w for w in re.findall(r"\b[0-9A-Fa-f]{40,128}\b", text) if len(w) == length]
+            if len(hashes) != 1:
+                unreadable = True
+                continue
+            if hashlib.new(kind, data).hexdigest() != hashes[0].lower():
+                raise PackageIndexError(f"{kind} mismatch for {file}")
+            return
+        if unreadable or self.url == DEFAULT_REGISTRY:
+            raise PackageIndexError(f"cannot verify {file}: the registry has no checksum for it")
 
     def _fetch_pom(self, wanted: Coordinates) -> bytes:
         try:

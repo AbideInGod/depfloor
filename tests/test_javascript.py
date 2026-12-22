@@ -333,6 +333,34 @@ def test_default_and_members_of_functions():
     assert module.state(JsSymbol("lib", "nope", of_default=True)) is State.UNKNOWN
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("exports.a = 1; function R() {}; R.prototype.render = function () {}", "m"),
+        ("exports.a = 1; function R() { this.render = 1 }", "u"),
+        ("function R() {}; R.prototype.render = function () {}; module.exports = new R()", "u"),
+        ("function R() {}; R.prototype.render = f; exports = module.exports = new R", "u"),
+        ("function R() {}; R.prototype.render = f; var r = new R(); module.exports = r", "u"),
+        (
+            "function R() {}; R.prototype.render = f; module.exports = Object.create(R.prototype)",
+            "u",
+        ),
+        ("function R() {}; R.prototype.render = f; Object.assign(exports, R.prototype)", "u"),
+        ("function R() {}; var p = R.prototype; p.render = f; module.exports = p", "e"),
+        ("function R() {}; R.prototype.render = f; module.exports = R.prototype", "u"),
+        ("function R() {}; R.prototype.render = f; module.exports = make(R)", "u"),
+        ("function R() {}; R.prototype.render = f; R.call(exports)", "u"),
+        ("function R() {}; R.prototype.render = f; exports.__proto__ = R.prototype", "u"),
+        (
+            "function R() {}; R.prototype.render = f; Object.setPrototypeOf(exports, R.prototype)",
+            "u",
+        ),
+    ],
+)
+def test_methods_of_objects_are_no_exports(source, expected):
+    assert states(package({"index.js": source}), "render") == expected
+
+
 def test_exports_map():
     found = package(
         {"dist/a.js": "export const a = 1;", "dist/x/y.js": "export const b = 1;"},

@@ -1,0 +1,88 @@
+# Makes programs that need no Python, and attaches them to a published release.
+# To only try it: Actions, Binaries, Run workflow. If a tag is chosen there, it attaches, too.
+name: Binaries
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: depfloor-linux-x64
+          - os: macos-15
+            name: depfloor-macos-arm64
+          - os: windows-2025
+            name: depfloor-windows-x64.exe
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: ${{ matrix.name }}
+      # Nothing that was uploaded to PyPI later can get in.
+      UV_EXCLUDE_NEWER: "2026-12-01T00:00:00Z"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv venv --no-project --managed-python --python 3.14 build/env
+      - run: uv pip install --python build/env . pyinstaller==6.22.3
+      - name: Build
+        run: |
+          printf 'from depfloor.cli import main\n\nraise SystemExit(main())\n' > build/start.py
+          python=build/env/bin/python
+          if [ "$RUNNER_OS" = Windows ]; then python=build/env/Scripts/python.exe; fi
+          "$python" -m PyInstaller --onefile --console --name "${NAME%.exe}" \
+            --distpath built --workpath build/work --specpath build build/start.py
+      - name: Try it
+        run: |
+          expected="$(sed -n 's/^__version__ = "\(.*\)"$/depfloor \1/p' src/depfloor/__init__.py)"
+          printed="$("built/$NAME" --version | tr -d '\r')"
+          echo "$printed"
+          test "$printed" = "$expected"
+          code=0
+          "built/$NAME" examples/javascript || code=$?
+          test "$code" = 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: built/${{ matrix.name }}
+          if-no-files-found: error
+
+  attach:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to attach files to the release
+      id-token: write # to sign the attestation
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: built
+          pattern: depfloor-*
+          merge-multiple: true
+      - run: sha256sum depfloor-* > SHA256SUMS && cat SHA256SUMS
+        working-directory: built
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: built/*
+      - run: gh release upload "$TAG" built/* --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

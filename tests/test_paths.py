@@ -102,7 +102,14 @@ def test_values_in_yaml_files_need_no_quotes():
     files = [root / "action.yml", *(root / ".github").rglob("*.yml")]
     assert len(files) > 4
     for file in files:
+        block = None  # the indentation of a key whose text follows below it
         for line in file.read_text(encoding="utf-8").splitlines():
+            indent = len(line) - len(line.lstrip(" "))
+            if block is not None and (not line.strip() or indent > block):
+                continue
+            if line.lstrip().startswith("#"):
+                continue
             key, _, value = line.partition(": ")
+            block = len(key) - len(key.lstrip(" -")) if value[:1] in ("|", ">") else None
             is_plain = value[:1] not in ("", "'", '"', "[", "{", "|", ">", "#")
             assert not (is_plain and ": " in value.split(" #")[0]), f"{file.name}: {line}"

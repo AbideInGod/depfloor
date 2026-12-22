@@ -11,6 +11,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> &middot;
   <a href="#example">Example</a> &middot;
+  <a href="#upgrade">Before an upgrade</a> &middot;
   <a href="#why">Why not just…</a> &middot;
   <a href="#javascript">JavaScript</a> &middot;
   <a href="#php">PHP</a> &middot;
@@ -30,6 +31,9 @@
 <p>To raise the lower bounds that are too low, in the files that declare them, add <code>--fix</code>.</p>
 <pre><code class="language-bash">uvx depfloor --fix
 </code></pre>
+<p>About to upgrade something? See what in your code would break, before you do it.</p>
+<pre><code class="language-bash">uvx depfloor upgrade pydantic
+</code></pre>
 <p>Just want to see it work? Try it on an example with a mistake in it:</p>
 <pre><code class="language-bash">git clone --depth 1 https://github.com/AbideInGod/depfloor
 uvx depfloor depfloor/examples/javascript
@@ -42,7 +46,7 @@ uvx depfloor depfloor/examples/csharp
 <p>depfloor needs Python 3.12 or newer, which uv installs if necessary. Your project can target older Python versions, or be written in JavaScript, PHP, Rust, Go, Java or C#.</p>
 <p>It finds your dependencies in <code>[project]</code>, Poetry's table, <code>setup.cfg</code>, <code>setup.py</code> (which it reads without running), <code>package.json</code>, <code>composer.json</code>, <code>Cargo.toml</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, or a <code>.csproj</code> file.</p>
 <a name="example"></a><h2>Example</h2>
-<p>Litestar 2.25.0 declared <code>anyio&gt;=3</code> but imported <code>anyio.Path</code>. Tests on the latest AnyIO can pass while users on 3.0.0 get an import error. Here is one of the 31 findings from that scan.</p>
+<p>Litestar 2.25.0 declared <code>anyio&gt;=3</code> but imported <code>anyio.Path</code>. Tests on the latest AnyIO can pass while users on 3.0.0 get an import error. Here is one of the 32 findings from that scan.</p>
 <pre><code class="language-text">anyio.Path does not exist in anyio 3.0.0, which `&gt;=3` allows; added in 3.3.0
     litestar/file_system.py:6:30
     litestar/stores/file.py:9:19
@@ -64,6 +68,19 @@ Raise these lower bounds, or guard the newer API:
 </code></pre>
 <p>The first release with one symbol may still lack other APIs the project uses. The suggested bounds account for the full scan.</p>
 </details>
+<a name="upgrade"></a><h2>Before an upgrade</h2>
+<p><code>depfloor upgrade</code> compares the versions in your lock file with the newest releases and lists what your code uses that is gone. Without a lock file, it takes the newest versions that your ranges allow.</p>
+<pre><code class="language-text">$ uvx depfloor upgrade httpx
+httpx.get(proxies=) no longer exists in httpx 0.29.0; you use 0.24.0; removed in 0.28.0
+    src/app/__init__.py:3:24
+
+httpx 0.24.0 -&gt; 0.29.0: 1 problem
+</code></pre>
+<p>Name several packages, or none to check them all. <code>react@19</code> means the newest 19.x. It reads <code>uv.lock</code>, <code>poetry.lock</code>, <code>pdm.lock</code>, <code>package-lock.json</code>, <code>composer.lock</code> and <code>Cargo.lock</code>. Go modules only get upgrades with the same import path. It does not find changed behavior, so still run your tests.</p>
+<p><code>depfloor when</code> tells you in which release something was added or removed, for Python, npm, Rust and PHP packages:</p>
+<pre><code class="language-text">$ uvx depfloor when httpx "httpx.get(proxy)"
+httpx.get(proxy=) was added in 0.26.0 (0.25.2 does not have it); httpx 0.29.0 has it [PyPI]
+</code></pre>
 <a name="why"></a><h2>Why not just…</h2>
 <table>
 <thead>
@@ -96,7 +113,7 @@ Raise these lower bounds, or guard the newer API:
 </tbody>
 </table>
 <a name="what-it-checks"></a><h2>What it checks</h2>
-<p>depfloor checks modules, names, class members, keyword arguments, and the methods of objects it can follow, such as <code>client = httpx.Client()</code>. By default, it also looks for the release where each change happened.</p>
+<p>depfloor checks modules, names, class members, keyword arguments, and the methods of objects it can follow, such as <code>client = httpx.Client()</code>. In Python, it also checks whether functions still accept your calls: too many positional arguments, or a new one that is required. By default, it also looks for the release where each change happened.</p>
 <table>
 <thead>
 <tr>
@@ -126,7 +143,7 @@ Raise these lower bounds, or guard the newer API:
     src/state.ts:2:16
 </code></pre>
 <p>It also checks the options in calls such as <code>lib.connect({ timeout: 5 })</code>, if it can prove which ones the function reads. Often it cannot, and then it lists them as names that it is not sure about.</p>
-<p>It reads <code>dependencies</code>, <code>peerDependencies</code> and <code>optionalDependencies</code>. In a monorepo, run it in the directory of each package. Use <code>--language</code> if a directory has both kinds of projects.</p>
+<p>It reads <code>dependencies</code>, <code>peerDependencies</code> and <code>optionalDependencies</code>. In a monorepo, run it in the directory of each package, or once with <code>--all</code>. Use <code>--language</code> if a directory has both kinds of projects.</p>
 <a name="php"></a><h2>PHP</h2>
 <p>In a directory with a <code>composer.json</code>, depfloor checks the classes, functions, class constants, static methods and named arguments you use from Composer packages. The example in <code>examples/php</code> declares <code>"monolog/monolog": "^2.0"</code>:</p>
 <pre><code class="language-text">Monolog\Handler\SymfonyMailerHandler does not exist in monolog/monolog 2.0.0, which `^2.0` allows; added in 2.6.0
@@ -169,7 +186,14 @@ BUKKIT does not exist in LOLCODE 1.2, which `HAI 1.2` allows; added in 1.3
 </code></pre>
 </details>
 <a name="ai"></a><h2>Coding agents</h2>
-<p>An AI model knows which APIs a library has, but often not since which release. <a href="https://github.com/AbideInGod/depfloor/blob/main/skills/depfloor/SKILL.md"><code>skills/depfloor/SKILL.md</code></a> tells an agent when to run depfloor and what to do with the result. For Claude Code, copy that directory to <code>.claude/skills/</code>. For other tools, add this to <code>AGENTS.md</code>:</p>
+<p>An AI model knows which APIs a library has, but often not since which release. In Claude Code, this plugin tells it when to ask depfloor, and lets it do so:</p>
+<pre><code class="language-text">/plugin marketplace add AbideInGod/depfloor
+/plugin install depfloor@depfloor
+</code></pre>
+<p>Other tools that support MCP can start the same server. It can read projects, but not change them.</p>
+<pre><code class="language-json">{"mcpServers": {"depfloor": {"command": "uvx", "args": ["depfloor", "mcp"]}}}
+</code></pre>
+<p>Without MCP, add this to <code>AGENTS.md</code>:</p>
 <pre><code class="language-markdown">After changing imports or dependencies, run `uvx depfloor --format json`.
 Exit code 1 means that a declared version range allows releases without an API we use:
 guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not a pass.
@@ -179,20 +203,44 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 <summary><strong>Set up GitHub Actions</strong></summary>
 <p>Add these steps to a workflow job to see findings on pull requests.</p>
 <pre><code class="language-yaml">- uses: actions/checkout@v7
-- uses: AbideInGod/depfloor@v0.7.1
+- uses: AbideInGod/depfloor@v0.8.0
 </code></pre>
 <p>If the project is in another directory, or has several languages, say so:</p>
-<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.7.1
+<pre><code class="language-yaml">- uses: AbideInGod/depfloor@v0.8.0
   with:
     path: web
     language: javascript
+</code></pre>
+<p>With <code>all: true</code>, it checks every project in the repository.</p>
+<p>With <code>fix: true</code>, it opens a pull request that raises the lower bounds that are too low, and updates it if it is still open. Allow this under Settings, Actions, General, "Allow GitHub Actions to create and approve pull requests".</p>
+<pre><code class="language-yaml">on:
+  schedule:
+    - cron: "0 6 * * 1"
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: AbideInGod/depfloor@v0.8.0
+        with:
+          fix: true
+</code></pre>
+</details>
+<details>
+<summary><strong>Start with a large project: only new problems</strong></summary>
+<p>Save what is known now, commit the file, and only see what is added later. The action has an input <code>baseline</code> for it.</p>
+<pre><code class="language-bash">uvx depfloor --save-baseline depfloor-baseline.json
+uvx depfloor --baseline depfloor-baseline.json
 </code></pre>
 </details>
 <details>
 <summary><strong>Set up pre-commit</strong></summary>
 <p>Add this entry under <code>repos:</code> in <code>.pre-commit-config.yaml</code> to run depfloor with <a href="https://pre-commit.com">pre-commit</a>.</p>
 <pre><code class="language-yaml">- repo: https://github.com/AbideInGod/depfloor
-  rev: v0.7.1
+  rev: v0.8.0
   hooks:
     - id: depfloor
 </code></pre>
@@ -220,6 +268,14 @@ guard the use, or raise the bound with `uvx depfloor --fix`. Exit code 2 is not 
 <tr>
 <td><code>--language NAME</code></td>
 <td>Check <code>python</code>, <code>javascript</code>, <code>php</code>, <code>rust</code>, <code>go</code>, <code>java</code>, <code>csharp</code>, <code>lolcode</code>, <code>whitespace</code>, <code>intercal</code> or <code>piet</code>, if a directory has more than one.</td>
+</tr>
+<tr>
+<td><code>--all</code></td>
+<td>Check every project in the directory and below it, in every language.</td>
+</tr>
+<tr>
+<td><code>--baseline FILE</code></td>
+<td>Only report what is not in a file that <code>--save-baseline FILE</code> wrote.</td>
 </tr>
 <tr>
 <td><code>--between</code></td>
@@ -296,6 +352,7 @@ requirements = [&quot;requirements.txt&quot;]     # Only if depfloor cannot read
 </tbody>
 </table>
 <p>The rules were improved while looking at these packages, so expect more misses with others. On 22 further packages, the benchmark confirmed 4 findings, contradicted none, and counted 17 as missed. Most cases that Python could not verify are attributes of objects, which the benchmark cannot create.</p>
+<p>The same benchmark asks Python whether whole calls still work, in the way that <code>inspect.signature()</code> sees it. It confirmed 122 calls that depfloor reports, contradicted none, and counted 62 as missed.</p>
 <p>For JavaScript, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/javascript.py">another benchmark</a> asks Node.js about every name that an old and the newest release of 44 npm packages export (3 of them would not load). It confirmed 1,112 changes and counted 688 as missed, mostly in CommonJS packages, where any code can add exports and depfloor is careful. It also counts 6 as false, all about default exports: there, depfloor was unsure about one of the two releases, so it would not have reported them. On 50 further packages, the same script counted 702 confirmed, 312 missed and 5 false, for the same reason. We looked at some of those while improving the rules, too, so expect more misses elsewhere.</p>
 <p>For Rust, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/rust.py">a third benchmark</a> asks about 34,313 public names that docs.rs lists for the newest releases of 115 crates. depfloor found 85% of them, was unsure about 15%, and called none missing. This shows that it does not deny what exists. It does not measure how many changes between releases it misses.</p>
 <p>For PHP, <a href="https://github.com/AbideInGod/depfloor/blob/main/benchmarks/php.py">a fourth benchmark</a> asks about every name that an independent parser finds in an old and the newest release of 58 Composer packages. Of 270,054 names, depfloor found 99.8%, was unsure about 415, and called none missing. Of 103,304 names that only one of the two releases has, it called 72% missing from the other and was unsure about 25%; the rest are still there in another way, such as through a parent class. In 121 PHP packages it reported three problems. We checked them by hand: all three names really are missing at the lower bound.</p>

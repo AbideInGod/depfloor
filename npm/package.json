@@ -1,0 +1,13 @@
+{
+  "name": "depfloor",
+  "version": "0.7.1",
+  "description": "Find the APIs you use that your declared dependency versions lack. Runs the Python tool depfloor through uv, which must be installed",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/AbideInGod/depfloor.git", "directory": "npm" },
+  "homepage": "https://github.com/AbideInGod/depfloor#readme",
+  "bugs": { "url": "https://github.com/AbideInGod/depfloor/issues" },
+  "keywords": ["dependencies", "peer-dependencies", "compatibility", "semver", "static-analysis", "cli"],
+  "bin": { "depfloor": "bin/depfloor.js" },
+  "files": ["bin"],
+  "engines": { "node": ">=18" }
+}

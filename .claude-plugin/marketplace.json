@@ -1,0 +1,14 @@
+{
+  "name": "depfloor",
+  "owner": {
+    "name": "AbideInGod",
+    "url": "https://github.com/AbideInGod"
+  },
+  "plugins": [
+    {
+      "name": "depfloor",
+      "source": "./",
+      "description": "Check which APIs your dependency versions really have, before you use or upgrade them"
+    }
+  ]
+}

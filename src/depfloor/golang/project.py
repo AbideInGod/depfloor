@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from ..files import read_inside
@@ -39,6 +39,7 @@ def directives(text: str) -> Iterator[tuple[list[str], str]]:
 class GoProject(PinnedProject):
     module: str = ""
     excluded: frozenset[tuple[str, str]] = frozenset()
+    sums: Mapping[tuple[str, str], frozenset[str]] = {}  # the hashes in go.sum
 
 
 def load_project(root: Path) -> GoProject:
@@ -73,7 +74,25 @@ def load_project(root: Path) -> GoProject:
     )
     project.module = module
     project.excluded = frozenset(excluded)
+    project.sums = _sums(root)
     return project
+
+
+def _sums(root: Path) -> dict[tuple[str, str], frozenset[str]]:
+    path = root / "go.sum"
+    try:
+        text = read_inside(root, path.name).decode("utf-8", "replace")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ProjectError(f"cannot read {path}: {exc}") from exc
+    found: dict[tuple[str, str], set[str]] = {}
+    for line in text.splitlines():
+        match line.split():
+            # Go ignores the hashes that it does not know.
+            case [name, version, value] if value.startswith("h1:"):
+                found.setdefault((name, version), set()).add(value)
+    return {key: frozenset(values) for key, values in found.items()}
 
 
 def _sources(root: Path) -> list[Path]:

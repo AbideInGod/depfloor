@@ -25,6 +25,7 @@ import warnings
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 WORK = Path(os.environ.get("DEPFLOOR_BENCHMARK_DIR", ".benchmark")).resolve()
 
@@ -45,7 +46,7 @@ tenacity==8.0.0 typing-extensions==4.0.0 attrs==20.1.0 requests==2.20.0 flask==2
 sqlalchemy==1.4.0 pluggy==0.13.0 pytest==7.0.0""".split()
 
 
-def truth(module: str, attrs: list[str], keyword: str | None) -> str:
+def truth(module: str, attrs: list[str], keyword: str | list | None) -> str:
     """Runs inside the virtualenv that has the release installed."""
     try:
         found = importlib.import_module(module)
@@ -70,16 +71,23 @@ def truth(module: str, attrs: list[str], keyword: str | None) -> str:
     if keyword is None:
         return "exists"
     try:
-        parameters = inspect.signature(found).parameters
+        signature = inspect.signature(found)
+        parameters = signature.parameters
     except BaseException:
         return "untestable"
+    if isinstance(keyword, list):  # a whole call
+        try:
+            signature.bind(*[None] * keyword[0], **dict.fromkeys(keyword[1]))
+        except TypeError:
+            return "missing"
+        return "exists"
     if keyword in parameters and parameters[keyword].kind.name != "POSITIONAL_ONLY":
         return "exists"
     variadic = any(p.kind.name == "VAR_KEYWORD" for p in parameters.values())
     return "untestable" if variadic else "missing"
 
 
-def truth_of_instance(kind: object, attrs: list[str], keyword: str | None) -> str:
+def truth_of_instance(kind: object, attrs: list[str], keyword: str | list | None) -> str:
     """Only for classes that can be created without arguments, and one attribute."""
     attrs = [attr for attr in attrs if attr not in ("with", "async with")]
     if not isinstance(kind, type) or len(attrs) != 1 or keyword is not None:
@@ -135,7 +143,7 @@ def installed(name: str, version: str) -> Path:
 def evaluate(requirement: str, symbols: set) -> tuple[str, Counter, list[str], list[str]]:
     from packaging.version import Version
 
-    from depfloor.api import State, read_sdist, read_wheel
+    from depfloor.api import Call, State, read_sdist, read_wheel
     from depfloor.index import Index
 
     name, old = requirement.split("==")
@@ -152,7 +160,14 @@ def evaluate(requirement: str, symbols: set) -> tuple[str, Counter, list[str], l
         )
     top_level = packages[0].top_level | packages[1].top_level
     used = [s for s in symbols if s.module[0] in top_level]
-    query = json.dumps([[".".join(s.module), s.attrs, s.keyword] for s in used])
+
+    def question(symbol: Any) -> list:
+        word = symbol.keyword
+        if isinstance(word, Call):
+            word = [word.positional, sorted(word.names)]
+        return [".".join(symbol.module), symbol.attrs, word]
+
+    query = json.dumps([question(s) for s in used])
     truths = []
     for version in versions:
         command = [str(installed(name, str(version))), "-I", __file__, "--truth"]
@@ -174,6 +189,15 @@ def evaluate(requirement: str, symbols: set) -> tuple[str, Counter, list[str], l
         path = symbol.path
         answers = [p.state(symbol).value for p in packages]
         reported = {*answers} == {State.EXISTS.value, State.MISSING.value}
+        if isinstance(symbol.keyword, Call):
+            if "untestable" in actual or not (reported or actual[0] != actual[1]):
+                continue
+            right = answers == actual
+            kind = ("confirmed" if right else "false") if reported else "missed"
+            score[f"calls {kind}"] += 1
+            if kind == "false":
+                wrong.append(f"{name}: {symbol} {symbol.keyword} is {answers}, really {actual}")
+            continue
         if "untestable" in actual:
             score["untestable"] += 1
         elif reported and answers == actual:
@@ -217,7 +241,7 @@ def main() -> int:
     print(f"\ntotal {dict(total)}")
     print(f"precision {total['confirmed'] / (total['confirmed'] + total['false']):.1%}")
     print(f"recall    {total['confirmed'] / (total['confirmed'] + total['missed']):.1%}")
-    return 1 if total["false"] else 0
+    return 1 if total["false"] or total["calls false"] else 0
 
 
 if __name__ == "__main__":

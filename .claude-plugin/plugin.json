@@ -1,0 +1,19 @@
+{
+  "name": "depfloor",
+  "version": "0.8.0",
+  "description": "Check which APIs your dependency versions really have, before you use or upgrade them",
+  "author": {
+    "name": "AbideInGod",
+    "url": "https://github.com/AbideInGod"
+  },
+  "homepage": "https://github.com/AbideInGod/depfloor",
+  "repository": "https://github.com/AbideInGod/depfloor",
+  "license": "MIT",
+  "keywords": ["dependencies", "compatibility", "upgrade", "versions"],
+  "mcpServers": {
+    "depfloor": {
+      "command": "uvx",
+      "args": ["depfloor@0.8.0", "mcp"]
+    }
+  }
+}

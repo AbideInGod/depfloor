@@ -8,14 +8,18 @@ from typing import Any
 from .. import pinned
 from ..check import Result
 from ..pinned import PinnedReleases
+from ..upgrade import Upgrade
 from ..usage import Usage
 from .project import GoProject
 from .registry import GoRegistry
 from .usage import find_usages, read_file
 
 
-def check(project: GoProject, registry: GoRegistry, locate: bool = True) -> Result:
+def check(
+    project: GoProject, registry: GoRegistry, locate: bool = True, upgrade: Upgrade | None = None
+) -> Result:
     registry.excluded = project.excluded
+    registry.sums = project.sums
     files, unparsed = [], []
     for path in project.sources:
         try:
@@ -44,4 +48,4 @@ def check(project: GoProject, registry: GoRegistry, locate: bool = True) -> Resu
         for file in files:
             yield from find_usages(file, called)
 
-    return pinned.check(project, registry, read, locate, used.__contains__)
+    return pinned.check(project, registry, read, locate, used.__contains__, upgrade)

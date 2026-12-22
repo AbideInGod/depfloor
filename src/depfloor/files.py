@@ -35,7 +35,7 @@ def read_source(path: Path, limit: int = MAX_SOURCE) -> bytes:
     return data
 
 
-def read_inside(root: Path, name: str) -> bytes:
+def read_inside(root: Path, name: str, limit: int = MAX_MANIFEST) -> bytes:
     """A file directly in the project.
 
     A link in somebody else's project could lead to a file with secrets, and a message
@@ -44,4 +44,4 @@ def read_inside(root: Path, name: str) -> bytes:
     path = root / name
     if not path.resolve().is_relative_to(root.resolve()):
         raise OSError(f"{name} is a link to a file outside of the project")
-    return read_source(path, MAX_MANIFEST)
+    return read_source(path, limit)

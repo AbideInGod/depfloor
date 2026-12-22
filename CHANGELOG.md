@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0 (2026-12-22)
+
+- `depfloor upgrade` tells what breaks if you upgrade a dependency: what your code uses that
+  the newer release does not have. It starts from the version in your lock file.
+- `depfloor when PACKAGE NAME` tells in which release something was added or removed.
+- In Python, finds calls that a function no longer accepts, or does not accept yet: too many
+  positional arguments, or a missing one that is required.
+- `--all` checks every project below a directory, in every language.
+- `--baseline` only reports what is new since `--save-baseline`.
+- `depfloor mcp` serves these to AI assistants, and there is a plugin for Claude Code.
+- The GitHub action has the inputs `all`, `baseline` and `fix`, which opens a pull request that
+  raises lower bounds.
+- Downloads of Go modules and of packages from Maven and NuGet are compared with the hashes that
+  are published for them.
+- `--format github` shows findings at the right place if the project is not at the root of the
+  repository.
+- Is sure about more names in npm packages, such as `render` in React DOM 19.
+- In the JSON output, findings have `reason`, `pinned` and `floor_version`.
+
 ## 0.7.1 (2026-12-22)
 
 A security review of everything that depfloor reads. Nothing was found that executes code or

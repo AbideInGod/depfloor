@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ..api import ArchiveError
 from ..check import Loaded, Result, compare
 from ..index import PackageIndexError, TooLargeError
+from ..upgrade import Upgrade, canonical
 from ..usage import Usage
 from .package import JsPackage, JsSymbol, package_name
 from .project import JsDependency, JsProject
@@ -19,8 +20,11 @@ from .usage import find_usages
 class NpmReleases(Loaded[SemVer, JsPackage]):
     """The versions of one dependency that its declared ranges allow."""
 
-    def __init__(self, dependency: JsDependency, registry: Registry) -> None:
+    def __init__(
+        self, dependency: JsDependency, registry: Registry, upgrade: Upgrade | None = None
+    ) -> None:
         super().__init__()
+        self.pinned = upgrade is not None
         self.name = dependency.name
         self.declared = dependency.declared
         self.registry = registry
@@ -28,6 +32,10 @@ class NpmReleases(Loaded[SemVer, JsPackage]):
         allowed = sorted({v for r in dependency.ranges for v in r.filter(self.tarballs)})
         # npm installs the release tagged "latest", if the range allows it.
         self.versions = [v for v in allowed if v <= latest] if latest in allowed else allowed
+        if upgrade and self.versions:
+            named = upgrade.targets.get(canonical(self.name))
+            known = [v for v in self.tarballs if named or latest is None or v <= latest]
+            self.versions = upgrade.choose(self.name, self.versions, known)
 
     def load(self, version: SemVer) -> JsPackage:
         return self.registry.package(self.tarballs[version])
@@ -37,7 +45,11 @@ class NpmReleases(Loaded[SemVer, JsPackage]):
 
 
 def check(
-    project: JsProject, registry: Registry, locate: bool = True, between: bool = False
+    project: JsProject,
+    registry: Registry,
+    locate: bool = True,
+    between: bool = False,
+    upgrade: Upgrade | None = None,
 ) -> Result:
     result = Result(skipped=list(project.skipped))
     declared = {d.name: d for d in project.dependencies if d.name not in project.ignore}
@@ -58,24 +70,27 @@ def check(
     }
 
     def load(dependency: JsDependency) -> NpmReleases | Exception | str | None:
-        if dependency.name not in imported:
+        if dependency.name not in imported or (upgrade and not upgrade.wants(dependency.name)):
             return None
-        if not dependency.has_floor:
+        if not dependency.has_floor and not upgrade:
             return "no lower bound declared"
         try:
-            releases = NpmReleases(dependency, registry)
+            releases = NpmReleases(dependency, registry, upgrade)
             if not releases.versions:
                 return "no matching release in the registry"
             releases.package(releases.versions[0])
             releases.package(releases.versions[-1])
             return releases
-        except TooLargeError as exc:
+        except (TooLargeError, ValueError) as exc:
             return str(exc)
         except (PackageIndexError, ArchiveError) as exc:
             return exc
 
+    if upgrade:
+        upgrade.require(declared)
     with ThreadPoolExecutor(max_workers=8) as pool:
         loaded = list(pool.map(load, declared.values()))
     ready = result.sort(zip(declared, loaded, strict=True))
     compare(by_symbol, ready, result, project.ignore, locate, between)
+    result.only(upgrade)
     return result

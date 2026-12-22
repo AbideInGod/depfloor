@@ -1,0 +1,66 @@
+import pytest
+from conftest import symbols
+
+
+def both(old: str, new: str) -> dict:
+    return {"lib": {"1.0": {"lib.py": old}, "2.0": {"lib.py": new}}}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "call", "reason"),
+    [
+        ("def f(a, b=1): pass", "def f(a): pass", "f(1, 2)", "at most 1 positional argument,"),
+        ("def f(a, b=1): pass", "def f(a, *, b=1): pass", "f(1, 2)", "at most 1 positional"),
+        ("def f(a, b=1): pass", "def f(a, *, b=1): pass", "f(1, b=2)", None),
+        ("def f(a): pass", "def f(a, b): pass", "f(1)", "requires `b`"),
+        ("def f(a): pass", "def f(a, b): pass", "f(1, b=2)", "no parameter `b`"),
+        ("def f(a): pass", "def f(a, *, b): pass", "f(1)", "requires `b`"),
+        ("def f(a): pass", "def f(a, *, b=1): pass", "f(1)", None),
+        ("def f(a): pass", "def f(a, *b): pass", "f(1, 2)", "at most 1 positional argument,"),
+        ("def f(a, b=1): pass", "def f(b, a=1): pass", "f(1, b=2)", "`b` is given twice"),
+        ("def f(a): pass", "def f(a, b): pass", "f(*x)", None),
+        ("def f(a): pass", "def f(a, b): pass", "f(**x)", None),
+        ("def f(a): pass", "@deco\ndef f(a, b): pass", "f(1)", None),
+        ("def f(a): pass", "def f(a, b): pass\nf = other(f)", "f(1)", None),
+        ("def f(a): pass", "if x:\n def f(a): pass\nelse:\n def f(a, b): pass", "f(1)", None),
+        # Classes
+        ("class f:\n def __init__(self, a): pass", "class f:\n def __init__(self): pass",
+         "f(1)", "at most 0 positional arguments, not 1"),
+        ("class f:\n def __init__(self, a): pass", "class f:\n pass", "f(1)", None),
+        ("class f:\n def __init__(self, a): pass",
+         "class f(metaclass=M):\n def __init__(self): pass", "f(1)", None),
+        ("class f:\n def __init__(self, a): pass",
+         "class B(metaclass=M): pass\nclass f(B):\n def __init__(self): pass", "f(1)", None),
+        ("class f:\n def m(self, a): pass", "class f:\n def m(self): pass",
+         "f().m(1)", "at most 0 positional"),
+        ("class f:\n def m(self, a): pass", "class f:\n def m(self): pass", "f.m(x, 1)",
+         "at most 1 positional argument,"),
+        ("class f:\n @classmethod\n def m(c, a): pass", "class f:\n @classmethod\n def m(c): pass",
+         "f.m(1)", "at most 0 positional"),
+        ("class f:\n @staticmethod\n def m(a): pass", "class f:\n @staticmethod\n def m(): pass",
+         "f().m(1)", "at most 0 positional"),
+        ("class f:\n def m(self): pass", "class f:\n def m(*args): pass", "f().m(1)", None),
+    ],
+)  # fmt: skip
+def test_changed_functions(run, old, new, call, reason):
+    result = run(f"import lib\nlib.{call}\n", both(old, new))
+    if reason is None:
+        assert not result.findings
+        return
+    [finding] = result.findings
+    text = finding.reason or f"no parameter `{finding.symbol.keyword}`"
+    assert reason in text
+    assert str(finding.boundary) == "2.0"
+
+
+def test_a_missing_name_is_reported_once(run):
+    old, new = "def f(a): pass", "def f(a, *, b): pass"
+    result = run("import lib\nlib.f(1, b=2)\n", both(old, new))
+    assert symbols(result) == ["lib.f(b=)"]
+    result = run("import lib\nlib.g(1, b=2)\n", both(old, "def g(a, b): pass"))
+    assert symbols(result) == ["lib.g"]
+
+
+def test_guards(run):
+    code = "import lib\ntry:\n    lib.f(1, 2)\nexcept TypeError:\n    lib.f(1)\n"
+    assert not run(code, both("def f(a, b=1): pass", "def f(a): pass")).findings

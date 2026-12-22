@@ -22,10 +22,31 @@ that makes depfloor
 | npm | the `integrity` or `shasum` in the registry |
 | crates.io | the checksum in the index |
 | Packagist | the `shasum`, but most packages do not publish one |
-| Go, Maven, NuGet | nothing: depfloor trusts what the server sends over HTTPS |
+| Go | the hash in Go's checksum database, sum.golang.org, and the one in the project's `go.sum` if it has that version |
+| Maven | the `.sha256`, else `.sha1`, else `.sha512` file next to the jar or pom |
+| NuGet | the `packageHash` in the catalog |
 
-The hashes come from the same registry as the files, so a registry, mirror or proxy that
-is hostile can still give wrong answers. To save downloads, depfloor first reads only the
+If a hash does not match, or cannot be fetched, the file is not used and the check fails.
+Files are verified when they are downloaded. The cache keeps them with a hash, to notice
+damage; it does not protect against somebody who can write to the cache.
+
+- **Go**: if the checksum database does not know a version or cannot be reached, only a
+  hash in `go.sum` is enough. depfloor does not verify the signature of the database, nor
+  the proof that a hash is part of its log: it trusts what sum.golang.org sends over HTTPS.
+  With another proxy (`--index-url`), the database is never asked, because it is public and
+  the names of private modules must not get there. Then only `go.sum` is compared, and new
+  versions that it does not have are not verified.
+- **Maven**: Maven Central has a `.sha1` for each file, so depfloor refuses files without
+  a checksum. It uses files from other registries that have no checksum at all. SHA-1 finds
+  damaged and replaced files, but not two files that their author made to have the same hash.
+- **NuGet**: nuget.org has a hash for each package, so depfloor refuses packages without
+  one. Other feeds need not publish hashes; it uses their packages without verifying them.
+  It does not check the signatures inside packages.
+
+Lists of versions, `go.mod` files and other metadata have no such hashes, or depfloor does
+not compare them. Except for Go's checksum database and `go.sum`, the hashes come from the
+same registry as the files, so a registry, mirror or proxy that is hostile can still give
+wrong answers. To save downloads, depfloor first reads only the
 list of files at the end of large wheels, which no hash covers. It uses that list only to
 decide whether the project imports the package at all.
 

@@ -2,33 +2,48 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
+import zipfile
+import zlib
+from collections.abc import Mapping
 from pathlib import Path
 
-from ..api import ArchiveError, read_zip
-from ..index import MAX_ARCHIVE, MAX_INDEX, PackageIndexError, cache_dir, get, store
+from ..api import ArchiveError, open_zip, read_zip
+from ..index import (
+    MAX_ARCHIVE,
+    MAX_INDEX,
+    PackageIndexError,
+    TooLargeError,
+    cache_dir,
+    get,
+    store,
+)  # fmt: skip
 from ..pinned import PinnedDependency
 from .module import GoModule
 from .project import directives
 from .version import GoVersion
 
 DEFAULT_REGISTRY = "https://proxy.golang.org/"
+DATABASE = "https://sum.golang.org/lookup/"  # the hash of each public module, for everybody
 MODULE = re.compile(r"[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*")
 TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 MAX_QUESTIONS = 300  # about whether a module exists
 MAX_OLD = 20  # versions to skip because they are older than the current one
 MAX_TOTAL_SOURCE = 300 * 1024 * 1024
+MAX_MODULE = 500 * 1024 * 1024  # unpacked; Go refuses larger ones, too
 
 
 class GoRegistry:
     def __init__(self, url: str = DEFAULT_REGISTRY, folder: Path | None = None) -> None:
         self.url = url.rstrip("/") + "/"
         self.cache = folder or cache_dir()
-        # Nothing tells whether a cached file is right, so do not mix those of several proxies.
+        # Files of other proxies may be unverified, so do not mix them.
         self._folder = hashlib.sha256(self.url.encode()).hexdigest()[:16]
         self.excluded: frozenset[tuple[str, str]] = frozenset()  # what go.mod does not allow
+        self.sums: Mapping[tuple[str, str], frozenset[str]] = {}  # the hashes in go.sum
         self._lists: dict[str, list[GoVersion]] = {}
         self._modules: dict[str, bool] = {}
         self._mods: dict[tuple[str, GoVersion], str] = {}
@@ -164,17 +179,54 @@ class GoRegistry:
         return GoModule(name, files, self.is_module)
 
     def fetch(self, name: str, version: GoVersion) -> bytes:
+        """The archive, whose hash is what go.sum and the public checksum database say.
+
+        Other proxies can have private modules. Their names must not get to the database.
+        """
         address = f"{self._address(name)}@v/{_escaped(version.text)}.zip"
-        path = self.cache / "go" / self._folder / _escaped(name) / f"{_escaped(version.text)}.zip"
+        folder = self.cache / "go-verified" / self._folder / _escaped(name)
+        path = folder / f"{_escaped(version.text)}.zip"
+        known = self.sums.get((name, version.text), frozenset())
         try:
-            data = path.read_bytes()
-            if data.startswith(b"PK"):
+            with path.open("rb") as handle:
+                digest, _, found = handle.readline(200).decode("ascii", "replace").partition(" ")
+                data = handle.read()
+            if hashlib.sha256(data).hexdigest() == digest:
+                found = found.strip() or (module_hash(data) if known else "")
+                _compare(name, version, known, found)
                 return data
         except OSError:
             pass
         data = get(address, MAX_ARCHIVE)[0]
-        store(path, data)
+        public = self.url == DEFAULT_REGISTRY
+        found = module_hash(data) if public or known else ""
+        _compare(name, version, known, found)
+        if public:
+            try:
+                expected = self._published(name, version)
+            except PackageIndexError:
+                if known:
+                    return data
+                raise
+            if found != expected:
+                raise PackageIndexError(
+                    f"hash mismatch for {name} {version}: Go's checksum database has another one"
+                )
+        store(path, f"{hashlib.sha256(data).hexdigest()} {found}\n".encode() + data)
         return data
+
+    def _published(self, name: str, version: GoVersion) -> str:
+        """The hash in the checksum database."""
+        address = f"{DATABASE}{_escaped(name)}@{_escaped(version.text)}"
+        try:
+            body = get(address, MAX_INDEX)[0]
+        except PackageIndexError as exc:
+            raise PackageIndexError(f"cannot verify {name} {version}: {exc}") from exc
+        for line in body.decode("utf-8", "replace").partition("\n\n")[0].splitlines():
+            match line.split(" "):
+                case [module, number, found] if (module, number) == (name, version.text):
+                    return found
+        raise PackageIndexError(f"cannot verify {name} {version}: invalid answer from {address}")
 
     def _address(self, name: str) -> str:
         parts = name.split("/")
@@ -186,3 +238,37 @@ class GoRegistry:
 def _escaped(text: str) -> str:
     """The proxy writes capital letters as ``!`` and the small one."""
     return re.sub(r"[A-Z]", lambda m: "!" + m[0].lower(), text)
+
+
+def _compare(name: str, version: GoVersion, known: frozenset[str], found: str) -> None:
+    if any(expected != found for expected in known):
+        raise PackageIndexError(f"hash mismatch for {name} {version}: go.sum has another one")
+
+
+def module_hash(data: bytes) -> str:
+    """What Go writes in go.sum: a hash of the names and hashes of all files."""
+    hashes = {}
+    try:
+        with open_zip(data) as archive:
+            files = archive.infolist()
+            if sum(info.file_size for info in files) > MAX_MODULE:
+                raise TooLargeError(f"it is larger than {MAX_MODULE // 2**20} MB")
+            for info in files:
+                if info.filename in hashes or "\n" in info.filename:
+                    raise ArchiveError("archive has unusual file names")
+                # The other methods cannot be unpacked in bounded steps.
+                if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise ArchiveError("archive is compressed in an unusual way")
+                digest = hashlib.sha256()
+                with archive.open(info) as handle:
+                    while part := handle.read(2**20):
+                        digest.update(part)
+                hashes[info.filename] = digest.hexdigest()
+    except (
+        zipfile.BadZipFile, zlib.error, OSError, RuntimeError, EOFError, ValueError
+    ) as exc:  # fmt: skip
+        raise ArchiveError(f"unreadable archive: {exc}") from exc
+    # Python compares the names by character and Go by byte, which gives the same order.
+    lines = "".join(f"{hashes[name]}  {name}\n" for name in sorted(hashes))
+    total = hashlib.sha256(lines.encode()).digest()
+    return "h1:" + base64.b64encode(total).decode()

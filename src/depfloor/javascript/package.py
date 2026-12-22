@@ -230,12 +230,22 @@ class JsPackage:
         return State.MISSING if self._never_mentions(symbol.name) else State.UNKNOWN
 
     def _is_set_on_objects(self, name: str) -> bool:
-        """Whether something like ``this.name = ...`` is there; ``this`` may be the module."""
+        """Whether something like ``this.name = ...`` is there; ``this`` may be the module.
+
+        What is set on a prototype belongs to objects, and those are never understood here.
+        """
         if name not in self._set_on_objects:
             word = re.escape(name.encode())
-            pattern = re.compile(rb"(?<!\bexports)\.%b\s*(?:\|\||&&|\?\?)?=(?!=)" % word)
+            pattern = re.compile(
+                rb"(?<!\bexports)(?<!\.prototype)\.%b\s*(?:\|\||&&|\?\?)?=(?!=)" % word
+            )
+            on_prototype = re.compile(rb"\.prototype\.%b\s*=(?!=)" % word)
             self._set_on_objects[name] = any(
-                data and pattern.search(data)
+                data
+                and (
+                    pattern.search(data)
+                    or (b"exports.__proto__" in data and on_prototype.search(data))
+                )
                 for path, data in self.files.items()
                 if path.endswith(SCRIPTS)
             )

@@ -1,5 +1,7 @@
+import hashlib
 import io
 import os
+import shutil
 import struct
 import sys
 import tracemalloc
@@ -19,7 +21,7 @@ from depfloor.java.classfile import read_class
 from depfloor.java.gradle import Gradle
 from depfloor.java.gradle import _plain as PLAIN
 from depfloor.java.package import JavaPackage
-from depfloor.java.pom import Coordinates, PomReader, parse_xml
+from depfloor.java.pom import Coordinates, PomReader, UnreachableError, parse_xml
 from depfloor.java.project import load_project
 from depfloor.java.registry import MavenRegistry
 from depfloor.java.usage import find, read_file, tokenize
@@ -963,17 +965,70 @@ def test_archives_with_too_many_files(maven, monkeypatch):
 def test_other_packages_are_not_unpacked(maven, monkeypatch):
     registry, _, _ = maven
     monkeypatch.setattr(zipfile.ZipFile, "open", None)
-    assert registry._jar(Coordinates("g", "more", "1")) == {"lib.Moved"}
+    assert registry._jar(Coordinates("g", "more", "1")) == {"lib.Moved", "lib.*"}
     monkeypatch.setattr(registry_module, "MAX_NAMES", 2)
     assert registry._jar(Coordinates("g", "lib", "1.0")) is None
 
 
 def test_each_registry_has_its_own_cache(tmp_path, monkeypatch):
-    monkeypatch.setattr(registry_module, "get", lambda url, *a: (url.encode(), {}, url))
+    def get(url, *_):
+        body = url.encode()
+        if url.endswith(".sha256"):
+            body = hashlib.sha256(body.removesuffix(b".sha256")).hexdigest().encode()
+        return body, {}, url
+
+    monkeypatch.setattr(registry_module, "get", get)
     wanted = Coordinates("g", "a", "1")
     for url in ("https://one.example/", "https://two.example/") * 2:
         data = MavenRegistry(url, tmp_path)._fetch(wanted, "pom", 1000)
         assert data == f"{url}g/a/1/a-1.pom".encode()
+
+
+@pytest.mark.parametrize("kind", ["sha256", "sha1", "sha512"])
+def test_checksums(maven, kind):
+    registry, files, asked = maven
+    wanted, path = Coordinates("g", "lib", "1.0"), "g/lib/1.0/lib-1.0.jar"
+    right = hashlib.new(kind, OLD).hexdigest()
+    for text in (hashlib.new(kind, NEW).hexdigest(), "<html>", "", f"{right} {right}", right[1:]):
+        files[f"{path}.{kind}"] = text.encode()
+        with pytest.raises(PackageIndexError, match="mismatch|cannot verify"):
+            registry._fetch(wanted, "jar", 10**6)
+        assert registry._jar(wanted) is None
+        registry._jars.clear()
+    for text in (right, right.upper() + "\n", f"{right}  lib-1.0.jar", f"x(lib-1.0.jar)= {right}"):
+        files[f"{path}.{kind}"] = text.encode()
+        assert registry._fetch(wanted, "jar", 10**6) == OLD
+        shutil.rmtree(registry.cache)
+    assert registry._fetch(wanted, "jar", 10**6) == OLD
+    asked.clear()
+    assert registry._fetch(wanted, "jar", 10**6) == OLD
+    assert not asked
+    cached = next((registry.cache / "maven-verified").iterdir())
+    cached.write_bytes(cached.read_bytes()[:-1] + b"x")
+    files[path] = NEW
+    with pytest.raises(PackageIndexError, match="mismatch"):
+        registry._fetch(wanted, "jar", 10**6)
+
+
+def test_checksums_that_cannot_be_asked_for(maven, monkeypatch):
+    registry, files, _ = maven
+    wanted = Coordinates("g", "lib", "1.0")
+    registry.url = registry_module.DEFAULT_REGISTRY
+    real = registry_module.get
+    problem = [""]
+
+    def get(url, limit, headers=None):
+        if problem[0] and url.endswith(".sha256"):
+            raise PackageIndexError(problem[0])
+        return real(url.replace(registry_module.DEFAULT_REGISTRY, "https://repo.example/"), limit)
+
+    monkeypatch.setattr(registry_module, "get", get)
+    # The last case is that there is none, but Maven Central has a checksum for each file.
+    for problem[0] in ("cannot fetch", "HTTP 500", ""):
+        with pytest.raises(PackageIndexError, match="cannot verify"):
+            registry._fetch(wanted, "jar", 10**6)
+        with pytest.raises(UnreachableError):  # This is not the same as a missing file.
+            registry._fetch_pom(Coordinates("g", "more", "1"))
 
 
 def test_a_catalog_is_prepared_once(tmp_path, monkeypatch):

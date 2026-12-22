@@ -11,6 +11,20 @@ inputs:
   language:
     description: What to check if the directory has several kinds of projects, such as javascript
     default: auto
+  all:
+    description: Check every project in the directory and below it, if this is true
+    default: "false"
+  baseline:
+    description: A file made by --save-baseline, to report only what is not in it
+    default: ""
+  fix:
+    description: >-
+      Open a pull request that raises the lower bounds that are too low, if this is true.
+      Needs the permissions "contents" and "pull-requests" to write
+    default: "false"
+  token:
+    description: What opens the pull request
+    default: ${{ github.token }}
 
 runs:
   using: composite
@@ -18,11 +32,25 @@ runs:
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: false
-    - shell: bash
+    - if: inputs.fix == 'true'
+      shell: bash
       env:
         DEPFLOOR_SOURCE: ${{ github.action_path }}
         DEPFLOOR_PATH: ${{ inputs.path }}
         DEPFLOOR_LANGUAGE: ${{ inputs.language }}
-      run: >-
-        uvx --no-config --python ">=3.12" --from "$DEPFLOOR_SOURCE"
-        depfloor --format github --language "$DEPFLOOR_LANGUAGE" -- "$DEPFLOOR_PATH"
+        DEPFLOOR_ALL: ${{ inputs.all }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: bash "$DEPFLOOR_SOURCE/.github/fix.sh"
+    - if: inputs.fix != 'true'
+      shell: bash
+      env:
+        DEPFLOOR_SOURCE: ${{ github.action_path }}
+        DEPFLOOR_PATH: ${{ inputs.path }}
+        DEPFLOOR_LANGUAGE: ${{ inputs.language }}
+        DEPFLOOR_ALL: ${{ inputs.all }}
+        DEPFLOOR_BASELINE: ${{ inputs.baseline }}
+      run: |
+        options=(--format github "--language=$DEPFLOOR_LANGUAGE")
+        if [ "$DEPFLOOR_ALL" = true ]; then options+=(--all); fi
+        if [ -n "$DEPFLOOR_BASELINE" ]; then options+=("--baseline=$DEPFLOOR_BASELINE"); fi
+        uvx --no-config --python ">=3.12" --from "$DEPFLOOR_SOURCE" depfloor "${options[@]}" -- "$DEPFLOOR_PATH"

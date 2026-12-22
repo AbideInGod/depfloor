@@ -58,7 +58,9 @@ class MavenVersion:
         return self.text
 
 
-def upgrades(current: MavenVersion, listed: list[str]) -> list[MavenVersion]:
+def upgrades(
+    current: MavenVersion, listed: list[str], any_major: bool = False
+) -> list[MavenVersion]:
     """The current version and the newer stable ones of the same kind and major version."""
     found = {current}
     for text in listed:
@@ -68,7 +70,7 @@ def upgrades(current: MavenVersion, listed: list[str]) -> list[MavenVersion]:
             continue
         if (
             version.is_stable
-            and version.release[0] == current.release[0]
+            and (any_major or version.release[0] == current.release[0])
             and version.flavour == current.flavour
             and version._key()[:2] > current._key()[:2]
         ):
