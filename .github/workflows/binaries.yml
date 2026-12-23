@@ -20,8 +20,6 @@ jobs:
         include:
           - os: ubuntu-24.04
             name: depfloor-linux-x64
-          - os: macos-latest
-            name: depfloor-macos-arm64
           - os: windows-2025
             name: depfloor-windows-x64.exe
     runs-on: ${{ matrix.os }}

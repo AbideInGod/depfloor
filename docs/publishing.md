@@ -107,6 +107,6 @@ It changes `packaging/homebrew/depfloor.rb`. In the repository `homebrew-depfloo
 
 ## Programs that need no Python
 
-These need no clicks: when you publish a release on GitHub, the workflow **Binaries** makes them and attaches them to the release, with a file `SHA256SUMS`. To try it without a release, open **Actions**, **Binaries**, **Run workflow**, and leave the branch `main`: it then only makes and tests them.
+These are for Windows and Linux, and need no clicks: when you publish a release on GitHub, the workflow **Binaries** makes them and attaches them to the release, with a file `SHA256SUMS`. To try it without a release, open **Actions**, **Binaries**, **Run workflow**, and leave the branch `main`: it then only makes and tests them.
 
-They are not signed with a certificate from Apple or Microsoft, which costs money, so macOS and Windows may warn people who download them with a browser.
+They are not signed with a certificate from Microsoft, which costs money, so Windows may warn people who download them with a browser.
