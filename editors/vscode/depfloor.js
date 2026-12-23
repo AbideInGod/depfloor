@@ -5,7 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-const TOOL_VERSION = "0.10.0";
+const TOOL_VERSION = "0.11.0";
 const WINDOWS = process.platform === "win32";
 
 const MANIFESTS = [
@@ -13,6 +13,7 @@ const MANIFESTS = [
   ...["go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "Gemfile", "pubspec.yaml"],
   ...["Package.swift", "build.sbt", "deps.edn", "project.clj", "mix.exs", "rebar.config"],
   ...["Project.toml", "JuliaProject.toml", "conanfile.txt", "conanfile.py", "vcpkg.json"],
+  ...["requirements.txt", "requirements.in", "Pipfile", "environment.yml", "pixi.toml"],
 ];
 // Many projects have these files, but only what is said in them makes them projects for depfloor.
 const SOMETIMES = {
@@ -21,7 +22,7 @@ const SOMETIMES = {
 };
 const PROJECT_FILE = /\.(csproj|gemspec|slnx?|rockspec|lols?|ws)$/i;
 const RELEVANT =
-  /\.(pyi?|[cm]?[jt]sx?|php|rs|go|java|kt|rb|gemspec|dart|cs|csproj|props|slnx?|gradle|gradle\.kts|versions\.toml|lols?|ws|swift|sbt|scala|clj[cs]?|exs?|erl|hrl|jl|r|lua|rockspec|c|cc|cpp|cxx|h|hh|hpp|hxx|mm?|cmake|sh|bash)$/i;
+  /\.(pyi?|ipynb|[cm]?[jt]sx?|php|rs|go|java|kt|rb|gemspec|dart|cs|csproj|props|slnx?|gradle|gradle\.kts|versions\.toml|lols?|ws|swift|sbt|scala|clj[cs]?|exs?|erl|hrl|jl|r|lua|rockspec|c|cc|cpp|cxx|h|hh|hpp|hxx|mm?|cmake|sh|bash)$/i;
 const ALSO_RELEVANT = new Set([
   ...MANIFESTS,
   ...Object.keys(SOMETIMES),
